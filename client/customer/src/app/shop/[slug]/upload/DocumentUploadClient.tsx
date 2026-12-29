@@ -121,7 +121,10 @@ export default function DocumentUploadAndPrintFlowPage() {
   const [reversePages, setReversePages] = useState(false);
   const [showMorePageOptions, setShowMorePageOptions] = useState(false);
   const [customRangeString, setCustomRangeString] = useState('');
-  const [handlingMode, setHandlingMode] = useState<'SIZE' | 'MULTIPLE'>('SIZE');
+  const [handlingMode, setHandlingMode] = useState<'SIZE' | 'POSTER' | 'MULTIPLE' | 'BOOKLET'>('SIZE');
+  const [posterTileCount, setPosterTileCount] = useState<2 | 4>(4);
+  const [bookletSubset, setBookletSubset] = useState<'BOTH' | 'FRONT'>('BOTH');
+  const [saveInkToner, setSaveInkToner] = useState(false);
   const [scaling, setScaling] = useState<'FIT' | 'ACTUAL' | 'SHRINK' | 'CUSTOM'>('FIT');
   const [customScalePercent, setCustomScalePercent] = useState(100);
   const [chooseSourceByPdfSize, setChooseSourceByPdfSize] = useState(true);
@@ -1278,211 +1281,603 @@ export default function DocumentUploadAndPrintFlowPage() {
           </div>
         )}
 
-        {/* ================= STEP 2: PRINTX DOCUMENT STUDIO ================= */}
+        {/* ================= STEP 2: ACROBAT-STYLE PRINT DIALOG STUDIO ================= */}
         {currentStep === 2 && processedDoc && (
           <div className="space-y-4">
-            {/* Top Workspace Toolbar with Black Outline */}
-            <div className="p-3.5 rounded-2xl bg-white border-2 border-slate-900 shadow-neo flex items-center justify-between flex-wrap gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-blue-100 border-2 border-slate-900 flex items-center justify-center text-slate-950 shadow-neo-sm">
-                  <FileText className="w-5 h-5 stroke-[2.2]" />
+            {/* TOP DIALOG BAR: Printer, Copies, Grayscale / Color & Save Ink (Matching Reference Header) */}
+            <div className="p-4 rounded-3xl bg-white border-2 border-slate-900 shadow-neo space-y-3">
+              {/* Row 1: Printer & Document Info */}
+              <div className="flex items-center justify-between flex-wrap gap-3 pb-3 border-b-2 border-slate-900">
+                <div className="flex items-center gap-2.5 flex-1 min-w-[220px]">
+                  <span className="text-xs font-black text-slate-950 shrink-0">Printer:</span>
+                  <div className="flex-1 max-w-sm px-3 py-1.5 rounded-xl bg-slate-100 border-2 border-slate-900 text-xs font-black text-slate-950 flex items-center justify-between gap-2 shadow-neo-sm">
+                    <span className="truncate">
+                      {shop?.printers?.[0]?.name || `${shop?.name || 'PRINTX'} Counter Printer`}
+                    </span>
+                    <span className={`text-[10px] font-black px-2 py-0.5 rounded-md border border-slate-900 shrink-0 ${
+                      shop?.isAgentOnline ? 'bg-emerald-200 text-slate-950' : 'bg-amber-200 text-slate-950'
+                    }`}>
+                      {shop?.isAgentOnline ? 'Ready' : 'Queued'}
+                    </span>
+                  </div>
                 </div>
-                <div>
-                  <h2 className="text-xs font-black text-slate-950 truncate max-w-xs sm:max-w-md font-outfit">
-                    {processedDoc.originalName}
-                  </h2>
-                  <span className="text-[10px] text-slate-600 font-bold block">
-                    {pagesList.length} Total Pages • {(processedDoc.fileSize / 1024).toFixed(1)} KB
-                  </span>
+
+                <div className="flex items-center gap-2">
+                  <div className="px-3 py-1 rounded-xl bg-blue-50 border-2 border-slate-900 text-[11px] font-bold text-slate-950 max-w-[220px] truncate shadow-neo-sm">
+                    {processedDoc.originalName} ({pagesList.length} pgs)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddBlankPage}
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-950 text-[11px] font-black flex items-center gap-1 border-2 border-slate-900 shadow-neo-sm transition-all cursor-pointer"
+                    title="Add Blank Page"
+                  >
+                    <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                    <span className="hidden sm:inline">Blank Page</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleReset}
+                    className="p-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border-2 border-slate-900 shadow-neo-sm transition-all cursor-pointer"
+                    title="Upload Another File"
+                  >
+                    <Trash2 className="w-4 h-4 stroke-[2.2]" />
+                  </button>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={handleAddBlankPage}
-                  className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-950 text-xs font-black flex items-center gap-1.5 border-2 border-slate-900 shadow-neo-sm transition-all cursor-pointer"
-                  title="Add Blank Page"
-                >
-                  <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                  <span className="hidden sm:inline">Add Blank Page</span>
-                </button>
+              {/* Row 2: Copies, Print in Grayscale (B&W) vs Color, Save Ink/Toner */}
+              <div className="flex items-center justify-between flex-wrap gap-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="font-black text-slate-950">Copies:</span>
+                  <div className="inline-flex items-center rounded-xl border-2 border-slate-900 bg-white overflow-hidden shadow-neo-sm">
+                    <button
+                      type="button"
+                      onClick={() => setCopies((c) => Math.max(1, c - 1))}
+                      className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-950 font-black border-r-2 border-slate-900 cursor-pointer"
+                    >
+                      <Minus className="w-3.5 h-3.5 stroke-[2.5]" />
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      max={999}
+                      value={copies}
+                      onChange={(e) => setCopies(Math.max(1, Math.min(999, Number(e.target.value) || 1)))}
+                      className="w-12 text-center py-1 bg-white font-black text-xs text-slate-950 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setCopies((c) => Math.min(999, c + 1))}
+                      className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-950 font-black border-l-2 border-slate-900 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                    </button>
+                  </div>
+                </div>
 
-                <button
-                  onClick={handleReset}
-                  className="p-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border-2 border-slate-900 shadow-neo-sm transition-all cursor-pointer"
-                  title="Upload Another File"
-                >
-                  <Trash2 className="w-4 h-4 stroke-[2.2]" />
-                </button>
+                {/* Print in Grayscale (B&W) vs Full Color */}
+                <div className="flex items-center flex-wrap gap-3">
+                  <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-50 border-2 border-slate-900 cursor-pointer shadow-neo-sm">
+                    <input
+                      type="checkbox"
+                      checked={colorMode !== 'COLOR'}
+                      onChange={(e) => setColorMode(e.target.checked ? 'BW' : 'COLOR')}
+                      className="w-4 h-4 accent-slate-950 cursor-pointer"
+                    />
+                    <span className="font-black text-slate-950">Print in grayscale (black and white)</span>
+                  </label>
+
+                  {/* Explicit Color Mode Quick Pill */}
+                  <div className="inline-flex rounded-xl border-2 border-slate-900 overflow-hidden shadow-neo-sm">
+                    <button
+                      type="button"
+                      onClick={() => setColorMode('BW')}
+                      className={`px-3 py-1.5 text-[11px] font-black transition-all cursor-pointer ${
+                        colorMode !== 'COLOR' ? 'bg-slate-950 text-white' : 'bg-white text-slate-900 hover:bg-slate-100'
+                      }`}
+                    >
+                      B&amp;W (₹2)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setColorMode('COLOR')}
+                      className={`px-3 py-1.5 text-[11px] font-black border-l-2 border-slate-900 transition-all cursor-pointer ${
+                        colorMode === 'COLOR' ? 'bg-brand-600 text-white' : 'bg-white text-slate-900 hover:bg-slate-100'
+                      }`}
+                    >
+                      Color (₹6)
+                    </button>
+                  </div>
+
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white border-2 border-slate-900 cursor-pointer shadow-neo-sm">
+                    <input
+                      type="checkbox"
+                      checked={saveInkToner}
+                      onChange={(e) => setSaveInkToner(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-slate-950 cursor-pointer"
+                    />
+                    <span className="text-[11px] font-bold text-slate-800">Save ink/toner</span>
+                  </label>
+                </div>
               </div>
             </div>
 
-            {/* 3-Column Studio Layout (Desktop) */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              {/* LEFT: Page Thumbnails Drawer (3 Cols) */}
-              <div className="lg:col-span-3 bg-white p-4 rounded-3xl border-2 border-slate-900 shadow-neo flex flex-col max-h-[640px]">
-                <div className="flex items-center justify-between pb-3 border-b-2 border-slate-900 mb-3">
-                  <span className="text-xs font-black text-slate-950 font-outfit">
-                    Pages ({selectedPageNumbers.length}/{pagesList.length})
-                  </span>
-
-                  <span className="px-2 py-0.5 text-[10px] rounded-lg bg-blue-100 border border-slate-900 text-slate-950 font-mono font-black shadow-neo-sm">
-                    {canonicalPageRange === 'all' ? 'All Pages' : `Pages: ${canonicalPageRange}`}
-                  </span>
-                </div>
-
-                {/* Thumbnails Scrollable List */}
-                <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
-                  {pagesList.map((page, idx) => (
-                    <div
-                      key={page.id}
-                      onClick={() => setActivePageIndex(idx)}
-                      className={`p-2.5 rounded-2xl border-2 transition-all flex items-center justify-between cursor-pointer ${
-                        activePageIndex === idx
-                          ? 'border-slate-900 bg-blue-100 shadow-neo font-bold'
-                          : page.selected
-                          ? 'border-slate-900 hover:bg-slate-50 bg-white shadow-neo-sm'
-                          : 'border-slate-400 bg-slate-100 opacity-60'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <input
-                          type="checkbox"
-                          checked={page.selected}
-                          onChange={(e) => {
-                            e.stopPropagation();
-                            handleTogglePageSelect(idx);
-                          }}
-                          className="w-4 h-4 rounded text-brand-600 accent-slate-950 cursor-pointer"
-                        />
-
-                        {/* Page Preview Mini Badge */}
-                        <div
-                          className="w-10 h-13 rounded-lg bg-white border-2 border-slate-900 overflow-hidden flex items-center justify-center text-[10px] font-mono font-black text-slate-950 shadow-neo-sm shrink-0"
-                          style={{ transform: `rotate(${page.rotation}deg)` }}
-                        >
-                          {isImage && previewUrl && !page.isBlank ? (
-                            <img
-                              src={previewUrl}
-                              alt={`Thumb ${idx + 1}`}
-                              className={`w-full h-full object-cover ${colorMode === 'BW' ? 'grayscale contrast-125' : ''}`}
-                            />
-                          ) : isPdf && previewUrl && !page.isBlank ? (
-                            <div className="w-full h-full bg-slate-50 flex flex-col items-center justify-center p-0.5">
-                              <FileText className="w-4 h-4 text-slate-950 stroke-[2.2]" />
-                              <span className="text-[8px] font-black text-slate-800">P.{page.originalPageNumber}</span>
-                            </div>
-                          ) : (
-                            <span>{page.isBlank ? 'BLANK' : `P.${page.originalPageNumber}`}</span>
-                          )}
-                        </div>
-
-                        <div>
-                          <div className="text-xs font-black text-slate-950">Page {idx + 1}</div>
-                          <div className="text-[10px] text-slate-600 font-mono font-semibold">
-                            {page.rotation > 0 ? `${page.rotation}° rotation` : 'Standard'}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Quick Actions */}
-                      <div className="flex items-center gap-1">
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleRotatePage(idx);
-                          }}
-                          className="p-1 rounded-lg hover:bg-white text-slate-600 hover:text-slate-950 transition-colors"
-                          title="Rotate 90°"
-                        >
-                          <RotateCw className="w-3.5 h-3.5 stroke-[2.2]" />
-                        </button>
-
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDuplicatePage(idx);
-                          }}
-                          className="p-1 rounded-lg hover:bg-white text-slate-600 hover:text-slate-950 transition-colors"
-                          title="Duplicate Page"
-                        >
-                          <Copy className="w-3.5 h-3.5 stroke-[2.2]" />
-                        </button>
-
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeletePage(idx);
-                          }}
-                          className="p-1 rounded-lg hover:bg-rose-100 text-slate-600 hover:text-rose-700 transition-colors"
-                          title="Delete Page"
-                        >
-                          <Trash2 className="w-3.5 h-3.5 stroke-[2.2]" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* CENTER: Large Document Preview Canvas (5 Cols) */}
-              <div className="lg:col-span-5 bg-white p-4 rounded-3xl border-2 border-slate-900 shadow-neo flex flex-col justify-between min-h-[500px]">
-                {/* Canvas Controls Header */}
-                <div className="flex items-center justify-between pb-3 border-b-2 border-slate-900 text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="font-black text-slate-950 font-outfit">
-                      Preview: Page {activePageIndex + 1} of {pagesList.length}
-                    </span>
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border border-slate-900 ${activePage?.selected ? 'bg-emerald-200 text-slate-950' : 'bg-amber-200 text-slate-950'}`}>
-                      {activePage?.selected ? 'Included' : 'Skipped'}
+            {/* MAIN 2-COLUMN PRINT DIALOG (Left: Print Settings | Right: Live Preview) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+              {/* LEFT PANEL: PRINT CONTROLS (6 Cols) */}
+              <div className="lg:col-span-6 space-y-4">
+                {/* 1. PAGES TO PRINT */}
+                <div className="p-4 rounded-3xl bg-white border-2 border-slate-900 shadow-neo space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-black text-slate-950 uppercase tracking-wider font-outfit">
+                      Pages to Print
+                    </h3>
+                    <span className="text-[10px] font-black px-2.5 py-0.5 rounded-full bg-emerald-200 border border-slate-900 text-slate-950">
+                      {selectedPageNumbers.length} / {pagesList.length} selected
                     </span>
                   </div>
 
-                  {/* Zoom Buttons */}
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center flex-wrap gap-3 text-xs font-black text-slate-950">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="pagesToPrint"
+                        checked={pageRangeMode === 'ALL'}
+                        onChange={() => setPageRangeMode('ALL')}
+                        className="w-4 h-4 accent-brand-600 cursor-pointer"
+                      />
+                      <span>All</span>
+                    </label>
+
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="pagesToPrint"
+                        checked={pageRangeMode === 'CURRENT'}
+                        onChange={() => {
+                          setPageRangeMode('CURRENT');
+                          setPageSubset('ALL');
+                        }}
+                        className="w-4 h-4 accent-brand-600 cursor-pointer"
+                      />
+                      <span>Current</span>
+                    </label>
+
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="pagesToPrint"
+                        checked={pageRangeMode === 'CUSTOM'}
+                        onChange={() => {
+                          setPageRangeMode('CUSTOM');
+                          if (!customRangeString.trim()) {
+                            setCustomRangeString(`1-${pagesList.length}`);
+                          }
+                        }}
+                        className="w-4 h-4 accent-brand-600 cursor-pointer"
+                      />
+                      <span>Pages</span>
+                    </label>
+
+                    <input
+                      type="text"
+                      placeholder={`1 - ${pagesList.length}`}
+                      value={
+                        pageRangeMode === 'CUSTOM'
+                          ? customRangeString
+                          : pageRangeMode === 'CURRENT'
+                          ? `${activePageIndex + 1}`
+                          : `1 - ${pagesList.length}`
+                      }
+                      onFocus={() => {
+                        if (pageRangeMode !== 'CUSTOM') {
+                          setPageRangeMode('CUSTOM');
+                          if (!customRangeString.trim()) {
+                            setCustomRangeString(`1-${pagesList.length}`);
+                          }
+                        }
+                      }}
+                      onChange={(e) => {
+                        setPageRangeMode('CUSTOM');
+                        setCustomRangeString(e.target.value);
+                      }}
+                      className="flex-1 min-w-[120px] px-3 py-1.5 text-xs bg-slate-50 border-2 border-slate-900 rounded-xl text-slate-950 font-mono font-black focus:bg-white focus:outline-none shadow-neo-sm"
+                    />
+                  </div>
+
+                  {selectedPageNumbers.length === 0 && (
+                    <div className="text-[11px] font-bold text-rose-700 bg-rose-50 border-2 border-rose-300 px-3 py-1.5 rounded-xl">
+                      Enter a valid page number or range between 1 and {pagesList.length} (e.g. 1-2 or 1,3).
+                    </div>
+                  )}
+
+                  <div>
                     <button
+                      type="button"
+                      onClick={() => setShowMorePageOptions((s) => !s)}
+                      className="text-[11px] font-black text-slate-800 hover:text-brand-700 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {showMorePageOptions ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      <span>More Options</span>
+                    </button>
+
+                    {showMorePageOptions && (
+                      <div className="mt-2.5 pt-2.5 border-t-2 border-slate-200 space-y-2.5">
+                        <div className="grid grid-cols-3 gap-2">
+                          {[
+                            { id: 'ALL', label: 'All in Range' },
+                            { id: 'ODD', label: 'Odd Pages Only' },
+                            { id: 'EVEN', label: 'Even Pages Only' },
+                          ].map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              disabled={pageRangeMode === 'CURRENT'}
+                              onClick={() => setPageSubset(opt.id as any)}
+                              className={`py-1.5 px-2 rounded-xl text-[11px] font-black border-2 border-slate-900 transition-all cursor-pointer disabled:opacity-40 shadow-neo-sm ${
+                                pageSubset === opt.id
+                                  ? 'bg-slate-950 text-white'
+                                  : 'bg-slate-50 text-slate-950 hover:bg-slate-100'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={reversePages}
+                            onChange={(e) => setReversePages(e.target.checked)}
+                            className="w-4 h-4 accent-slate-950 cursor-pointer"
+                          />
+                          <span>Reverse pages</span>
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* 2. PAGE SIZING & HANDLING (Size | Poster | Multiple | Booklet) */}
+                <div className="p-4 rounded-3xl bg-white border-2 border-slate-900 shadow-neo space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-black text-slate-950 uppercase tracking-wider font-outfit">
+                      Page Sizing &amp; Handling
+                    </h3>
+                  </div>
+
+                  {/* 4 Mode Buttons matching Acrobat screenshot */}
+                  <div className="grid grid-cols-4 gap-2">
+                    {[
+                      { id: 'SIZE', label: 'Size' },
+                      { id: 'POSTER', label: 'Poster' },
+                      { id: 'MULTIPLE', label: 'Multiple' },
+                      { id: 'BOOKLET', label: 'Booklet' },
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          setHandlingMode(tab.id as any);
+                          if (tab.id === 'SIZE' || tab.id === 'POSTER') {
+                            setPagesPerSheet(1);
+                          } else if (tab.id === 'MULTIPLE' && pagesPerSheet === 1) {
+                            setPagesPerSheet(2);
+                          } else if (tab.id === 'BOOKLET') {
+                            setPagesPerSheet(2);
+                            setPrintSide('DOUBLE');
+                          }
+                        }}
+                        className={`py-2 rounded-xl border-2 border-slate-900 text-xs font-black transition-all cursor-pointer ${
+                          handlingMode === tab.id
+                            ? 'bg-slate-950 text-white shadow-neo'
+                            : 'bg-slate-50 text-slate-950 hover:bg-slate-100 shadow-neo-sm'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {handlingMode === 'SIZE' && (
+                    <div className="p-3 rounded-2xl bg-slate-50 border-2 border-slate-900 space-y-2.5 text-xs font-bold text-slate-900">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <label className="inline-flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="radio"
+                            name="sizingMode"
+                            checked={scaling === 'FIT'}
+                            onChange={() => setScaling('FIT')}
+                            className="w-4 h-4 accent-brand-600 cursor-pointer"
+                          />
+                          <span>Fit</span>
+                        </label>
+                        <label className="inline-flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="radio"
+                            name="sizingMode"
+                            checked={scaling === 'ACTUAL'}
+                            onChange={() => setScaling('ACTUAL')}
+                            className="w-4 h-4 accent-brand-600 cursor-pointer"
+                          />
+                          <span>Actual size</span>
+                        </label>
+                        <label className="inline-flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="radio"
+                            name="sizingMode"
+                            checked={scaling === 'SHRINK'}
+                            onChange={() => setScaling('SHRINK')}
+                            className="w-4 h-4 accent-brand-600 cursor-pointer"
+                          />
+                          <span>Shrink oversized pages</span>
+                        </label>
+                        <label className="inline-flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="radio"
+                            name="sizingMode"
+                            checked={scaling === 'CUSTOM'}
+                            onChange={() => setScaling('CUSTOM')}
+                            className="w-4 h-4 accent-brand-600 cursor-pointer"
+                          />
+                          <span>Custom Scale:</span>
+                        </label>
+                      </div>
+
+                      {scaling === 'CUSTOM' && (
+                        <div className="flex items-center gap-2 pt-1">
+                          <input
+                            type="number"
+                            min={25}
+                            max={200}
+                            value={customScalePercent}
+                            onChange={(e) => setCustomScalePercent(Math.max(25, Math.min(200, Number(e.target.value) || 100)))}
+                            className="w-20 px-2.5 py-1 bg-white border-2 border-slate-900 rounded-lg text-xs font-black text-center"
+                          />
+                          <span className="text-xs font-black text-slate-800">%</span>
+                        </div>
+                      )}
+
+                      <label className="flex items-center gap-2 pt-2 border-t border-slate-200 text-[11px] font-bold text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={chooseSourceByPdfSize}
+                          onChange={(e) => setChooseSourceByPdfSize(e.target.checked)}
+                          className="w-4 h-4 accent-brand-600 cursor-pointer"
+                        />
+                        <span>Choose paper source by PDF page size</span>
+                      </label>
+                    </div>
+                  )}
+
+                  {handlingMode === 'MULTIPLE' && (
+                    <div className="p-3 rounded-2xl bg-slate-50 border-2 border-slate-900 space-y-2 text-xs">
+                      <label className="block text-[11px] font-black text-slate-900">Pages per sheet</label>
+                      <select
+                        value={pagesPerSheet}
+                        onChange={(e) => setPagesPerSheet(Number(e.target.value) as any)}
+                        className="w-full px-3 py-2 rounded-xl bg-white border-2 border-slate-900 text-xs font-bold text-slate-950"
+                      >
+                        <option value={2}>2 Pages per sheet</option>
+                        <option value={4}>4 Pages per sheet</option>
+                        <option value={6}>6 Pages per sheet</option>
+                        <option value={9}>9 Pages per sheet</option>
+                      </select>
+                    </div>
+                  )}
+
+                  {handlingMode === 'POSTER' && (
+                    <div className="p-3 rounded-2xl bg-slate-50 border-2 border-slate-900 space-y-2 text-xs">
+                      <label className="block text-[11px] font-black text-slate-900">Poster Tile Grid</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPosterTileCount(2)}
+                          className={`py-1.5 rounded-xl border-2 border-slate-900 text-xs font-black ${
+                            posterTileCount === 2 ? 'bg-slate-950 text-white' : 'bg-white text-slate-950'
+                          }`}
+                        >
+                          1 × 2 Banner (2 sheets)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPosterTileCount(4)}
+                          className={`py-1.5 rounded-xl border-2 border-slate-900 text-xs font-black ${
+                            posterTileCount === 4 ? 'bg-slate-950 text-white' : 'bg-white text-slate-950'
+                          }`}
+                        >
+                          2 × 2 Poster (4 sheets)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {handlingMode === 'BOOKLET' && (
+                    <div className="p-3 rounded-2xl bg-slate-50 border-2 border-slate-900 space-y-2 text-xs">
+                      <label className="block text-[11px] font-black text-slate-900">Booklet Subset</label>
+                      <select
+                        value={bookletSubset}
+                        onChange={(e) => setBookletSubset(e.target.value as any)}
+                        className="w-full px-3 py-2 rounded-xl bg-white border-2 border-slate-900 text-xs font-bold text-slate-950"
+                      >
+                        <option value="BOTH">Both sides (Auto 2-Up Duplex)</option>
+                        <option value="FRONT">Front side only</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                {/* 3. PRINT ON BOTH SIDES & ORIENTATION (Matching Reference Order) */}
+                <div className="p-4 rounded-3xl bg-white border-2 border-slate-900 shadow-neo space-y-3">
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <div className="inline-flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={printSide === 'DOUBLE'}
+                        onChange={(e) => setPrintSide(e.target.checked ? 'DOUBLE' : 'SINGLE')}
+                        className="w-4 h-4 accent-brand-600 cursor-pointer"
+                      />
+                      <span className="text-xs font-black text-slate-950">Print on both sides of paper</span>
+                    </div>
+                    {printSide === 'DOUBLE' && (
+                      <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-200 border border-slate-900 text-slate-950">
+                        Duplex Active
+                      </span>
+                    )}
+                  </label>
+
+                  <div className="pt-2 border-t-2 border-slate-100">
+                    <label className="block text-xs font-black text-slate-950 mb-2">Orientation:</label>
+                    <div className="flex items-center flex-wrap gap-3 text-xs font-black text-slate-950">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border-2 border-slate-900 cursor-pointer shadow-neo-sm bg-white hover:bg-slate-50">
+                        <input
+                          type="radio"
+                          name="orientationMode"
+                          checked={orientation === 'AUTO'}
+                          onChange={() => setOrientation('AUTO')}
+                          className="w-4 h-4 accent-brand-600 cursor-pointer"
+                        />
+                        <span>Auto</span>
+                      </label>
+
+                      <label className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border-2 border-slate-900 cursor-pointer shadow-neo-sm transition-all ${
+                        orientation === 'PORTRAIT' ? 'bg-slate-950 text-white' : 'bg-white text-slate-950 hover:bg-slate-50'
+                      }`}>
+                        <input
+                          type="radio"
+                          name="orientationMode"
+                          checked={orientation === 'PORTRAIT'}
+                          onChange={() => setOrientation('PORTRAIT')}
+                          className="w-4 h-4 accent-brand-600 cursor-pointer"
+                        />
+                        <span className="w-2.5 h-3.5 rounded-[2px] border-2 border-current inline-block" />
+                        <span>Portrait</span>
+                      </label>
+
+                      <label className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border-2 border-slate-900 cursor-pointer shadow-neo-sm transition-all ${
+                        orientation === 'LANDSCAPE' ? 'bg-brand-600 text-white' : 'bg-white text-slate-950 hover:bg-slate-50'
+                      }`}>
+                        <input
+                          type="radio"
+                          name="orientationMode"
+                          checked={orientation === 'LANDSCAPE'}
+                          onChange={() => setOrientation('LANDSCAPE')}
+                          className="w-4 h-4 accent-slate-950 cursor-pointer"
+                        />
+                        <span className="w-3.5 h-2.5 rounded-[2px] border-2 border-current inline-block" />
+                        <span>Landscape</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 4. PAPER SIZE, QUALITY & OPTIONAL NOTE */}
+                <div className="p-4 rounded-3xl bg-white border-2 border-slate-900 shadow-neo space-y-3">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-black text-slate-900 mb-1">Paper Size</label>
+                      <select
+                        value={paperSize}
+                        onChange={(e) => setPaperSize(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-xl bg-slate-50 border-2 border-slate-900 text-xs font-bold text-slate-950 shadow-neo-sm"
+                      >
+                        <option value="A4">A4 (8.27 × 11.69 in)</option>
+                        <option value="A3">A3 (11.69 × 16.54 in)</option>
+                        <option value="A5">A5 (5.83 × 8.27 in)</option>
+                        <option value="LEGAL">Legal (8.50 × 14.00 in)</option>
+                        <option value="LETTER">Letter (8.50 × 11.00 in)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-black text-slate-900 mb-1">Paper Quality</label>
+                      <select
+                        value={paperGsm}
+                        onChange={(e) => setPaperGsm(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-xl bg-slate-50 border-2 border-slate-900 text-xs font-bold text-slate-950 shadow-neo-sm"
+                      >
+                        <option value="75">75 GSM Standard</option>
+                        <option value="80">80 GSM Bond (+₹1)</option>
+                        <option value="100">100 GSM Bond (+₹2)</option>
+                        <option value="glossy">Glossy Photo (+₹10)</option>
+                        <option value="matte">Matte Paper (+₹8)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <input
+                    type="text"
+                    placeholder="Optional note for counter..."
+                    value={customNotes}
+                    onChange={(e) => setCustomNotes(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border-2 border-slate-900 rounded-xl text-slate-950 font-medium placeholder-slate-400 shadow-neo-sm"
+                  />
+                </div>
+              </div>
+
+              {/* RIGHT PANEL: LIVE PREVIEW PANE (6 Cols — Matching Reference Right Side) */}
+              <div className="lg:col-span-6 bg-white p-4 sm:p-5 rounded-3xl border-2 border-slate-900 shadow-neo flex flex-col justify-between min-h-[540px]">
+                {/* Scale, Exact Inches & Quick Tools Header */}
+                <div className="flex items-center justify-between pb-3 border-b-2 border-slate-900 text-xs flex-wrap gap-2">
+                  <div>
+                    <div className="text-xs font-black text-slate-950 font-mono">
+                      Scale: {effectiveDisplayScale}%
+                    </div>
+                    <div className="text-[11px] font-bold text-slate-600 font-mono">
+                      {paperDimensionsInches}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border border-slate-900 ${
+                      activePage?.selected ? 'bg-emerald-200 text-slate-950' : 'bg-amber-200 text-slate-950'
+                    }`}>
+                      {activePage?.selected ? 'Will Print' : 'Skipped'}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => handleRotatePage(activePageIndex)}
+                      className="p-1.5 rounded-lg bg-blue-100 hover:bg-blue-200 border border-slate-900 text-slate-950 shadow-neo-sm cursor-pointer"
+                      title="Rotate 90°"
+                    >
+                      <RotateCw className="w-3.5 h-3.5 stroke-[2.5]" />
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => setZoomLevel((z) => Math.max(50, z - 15))}
-                      className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-900 text-slate-950 shadow-neo-sm"
+                      className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-900 text-slate-950 shadow-neo-sm cursor-pointer"
                     >
                       <ZoomOut className="w-3.5 h-3.5 stroke-[2.5]" />
                     </button>
-                    <span className="text-[11px] font-mono font-bold text-slate-950 w-10 text-center">{zoomLevel}%</span>
                     <button
+                      type="button"
                       onClick={() => setZoomLevel((z) => Math.min(150, z + 15))}
-                      className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-900 text-slate-950 shadow-neo-sm"
+                      className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-900 text-slate-950 shadow-neo-sm cursor-pointer"
                     >
                       <ZoomIn className="w-3.5 h-3.5 stroke-[2.5]" />
                     </button>
                   </div>
                 </div>
 
-                {/* Document View Canvas Area with Scale & Exact Inches Header */}
-                <div className="mt-3 px-2 flex items-center justify-between text-[11px] font-bold text-slate-700 font-mono">
-                  <span>Scale: <strong className="text-slate-950">{effectiveDisplayScale}%</strong></span>
-                  <span className="text-slate-950 font-black">{paperDimensionsInches}</span>
-                </div>
-
-                <div className="flex-1 my-2 flex items-center justify-center p-3 sm:p-4 bg-slate-100 rounded-2xl overflow-hidden relative min-h-[380px] max-h-[460px] border-2 border-slate-900 shadow-inner">
+                {/* Centered Live Page Sheet Canvas */}
+                <div className="flex-1 my-3 flex items-center justify-center p-4 bg-slate-100 rounded-2xl overflow-hidden relative min-h-[370px] border-2 border-slate-900 shadow-inner">
                   <div
-                    className={`bg-white rounded-xl shadow-neo-lg border-2 border-slate-900 transition-all duration-200 flex flex-col justify-between relative overflow-hidden ${
-                      colorMode === 'BW' ? 'grayscale contrast-125' : ''
-                    } ${!activePage?.selected ? 'opacity-50 ring-2 ring-amber-400' : ''}`}
+                    className={`bg-white rounded-md shadow-neo-lg border-2 border-slate-900 transition-all duration-200 flex flex-col justify-between relative overflow-hidden ${
+                      colorMode !== 'COLOR' ? 'grayscale contrast-125' : ''
+                    } ${!activePage?.selected ? 'opacity-45 ring-2 ring-amber-400' : ''}`}
                     style={{
-                      width: effectiveOrientation === 'LANDSCAPE' ? '94%' : '75%',
-                      maxWidth: effectiveOrientation === 'LANDSCAPE' ? '460px' : '320px',
+                      width: effectiveOrientation === 'LANDSCAPE' ? '92%' : '70%',
+                      maxWidth: effectiveOrientation === 'LANDSCAPE' ? '440px' : '300px',
                       height: effectiveOrientation === 'LANDSCAPE' ? '265px' : '380px',
                       transform: `scale(${(zoomLevel / 100) * (effectiveDisplayScale / 100)}) rotate(${activePage?.rotation || 0}deg)`,
                       transformOrigin: 'center center',
                     }}
                   >
-                    {/* Header bar on sheet */}
-                    <div className="flex items-center justify-between px-3 py-1.5 bg-slate-100 border-b-2 border-slate-900 text-[10px] text-slate-700 font-mono shrink-0">
-                      <span className="truncate max-w-[140px] font-bold text-slate-950">{processedDoc?.originalName || file?.name || 'Document'}</span>
-                      <span className="font-bold text-slate-600">Page {activePageIndex + 1} of {pagesList.length}</span>
-                    </div>
-
-                    {/* Actual Real Document Content */}
-                    <div className="flex-1 w-full h-full relative overflow-hidden flex items-center justify-center bg-white p-1">
+                    <div className="flex-1 w-full h-full relative overflow-hidden flex items-center justify-center bg-white p-1.5">
                       {isImage && previewUrl && !activePage?.isBlank ? (
                         <img
                           src={previewUrl}
@@ -1499,576 +1894,107 @@ export default function DocumentUploadAndPrintFlowPage() {
                         <div className="flex flex-col items-center justify-center text-center p-4 text-slate-500">
                           <FileText className="w-12 h-12 text-slate-950 mb-2 stroke-[2.2]" />
                           <span className="text-xs font-black text-slate-950">{processedDoc?.originalName || file?.name || 'Document Page'}</span>
-                          <span className="text-[10px] text-slate-600 font-semibold mt-1">Page {activePageIndex + 1} • {paperSize} {colorMode}</span>
+                          <span className="text-[10px] text-slate-600 font-semibold mt-1">
+                            Page {activePageIndex + 1} • {paperSize} • {colorMode === 'COLOR' ? 'Color' : 'Grayscale'}
+                          </span>
                         </div>
                       )}
                     </div>
 
-                    {/* Footer bar on sheet */}
-                    <div className="px-3 py-1 bg-slate-100 border-t-2 border-slate-900 flex items-center justify-between text-[9px] text-slate-700 font-mono shrink-0">
-                      <span>{paperSize} • {effectiveOrientation === 'LANDSCAPE' ? 'Landscape' : 'Portrait'} • {colorMode === 'COLOR' ? 'Color' : 'B&W'} • {printSide === 'DOUBLE' ? 'Duplex' : 'Single'}</span>
-                      <span className="text-slate-950 font-black">PRINTX Real Preview</span>
+                    <div className="px-2.5 py-1 bg-slate-100 border-t border-slate-900 flex items-center justify-between text-[9px] text-slate-700 font-mono shrink-0">
+                      <span>{paperSize} • {effectiveOrientation === 'LANDSCAPE' ? 'Landscape' : 'Portrait'}</span>
+                      <span className="font-black text-slate-950">{colorMode === 'COLOR' ? 'Color' : 'B&W'}</span>
                     </div>
                   </div>
                 </div>
 
-                {/* Bottom Pager & Quick Orientation Controls */}
-                <div className="flex items-center justify-between gap-2 pt-2 flex-wrap">
-                  <button
-                    disabled={activePageIndex === 0}
-                    onClick={() => setActivePageIndex((p) => Math.max(0, p - 1))}
-                    className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 border-2 border-slate-900 text-slate-950 text-xs font-black shadow-neo-sm disabled:opacity-40 transition-all cursor-pointer"
-                  >
-                    ← Prev
-                  </button>
-
-                  <div className="flex items-center gap-1.5">
+                {/* Bottom Navigation Bar (< | Slider | > + Page X of N matching screenshot) */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-3">
                     <button
                       type="button"
-                      onClick={() => setOrientation('PORTRAIT')}
-                      className={`px-2.5 py-1.5 rounded-xl border-2 border-slate-900 text-[11px] font-black flex items-center gap-1.5 transition-all cursor-pointer shadow-neo-sm ${
-                        effectiveOrientation === 'PORTRAIT'
-                          ? 'bg-slate-950 text-white'
-                          : 'bg-white text-slate-950 hover:bg-slate-100'
-                      }`}
+                      disabled={activePageIndex === 0}
+                      onClick={() => setActivePageIndex((p) => Math.max(0, p - 1))}
+                      className="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 border-2 border-slate-900 text-slate-950 text-xs font-black shadow-neo-sm disabled:opacity-40 transition-all cursor-pointer"
                     >
-                      <span className="w-2.5 h-3.5 rounded-[2px] border-2 border-current inline-block" />
-                      <span>Portrait</span>
+                      &lt;
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => setOrientation('LANDSCAPE')}
-                      className={`px-2.5 py-1.5 rounded-xl border-2 border-slate-900 text-[11px] font-black flex items-center gap-1.5 transition-all cursor-pointer shadow-neo-sm ${
-                        effectiveOrientation === 'LANDSCAPE'
-                          ? 'bg-slate-950 text-white'
-                          : 'bg-white text-slate-950 hover:bg-slate-100'
-                      }`}
-                    >
-                      <span className="w-3.5 h-2.5 rounded-[2px] border-2 border-current inline-block" />
-                      <span>Landscape</span>
-                    </button>
-
-                    <button
-                      onClick={() => handleRotatePage(activePageIndex)}
-                      className="px-2.5 py-1.5 rounded-xl bg-blue-100 hover:bg-blue-200 border-2 border-slate-900 text-slate-950 text-[11px] font-black flex items-center gap-1 shadow-neo-sm transition-all cursor-pointer"
-                      title="Rotate 90°"
-                    >
-                      <RotateCw className="w-3.5 h-3.5 stroke-[2.5]" />
-                    </button>
-                  </div>
-
-                  <button
-                    disabled={activePageIndex >= pagesList.length - 1}
-                    onClick={() => setActivePageIndex((p) => Math.min(pagesList.length - 1, p + 1))}
-                    className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 border-2 border-slate-900 text-slate-950 text-xs font-black shadow-neo-sm disabled:opacity-40 transition-all cursor-pointer"
-                  >
-                    Next →
-                  </button>
-                </div>
-              </div>
-
-              {/* RIGHT: Complete Print Settings Panel (4 Cols) */}
-              <div className="lg:col-span-4 bg-white p-5 rounded-3xl border-2 border-slate-900 shadow-neo space-y-4">
-                <div className="pb-3 border-b-2 border-slate-900 flex items-center justify-between">
-                  <h3 className="font-black text-slate-950 text-sm font-outfit flex items-center gap-1.5">
-                    <Sliders className="w-4 h-4 text-slate-950 stroke-[2.2]" />
-                    <span>Print Specifications</span>
-                  </h3>
-                  <span className="text-[10px] text-slate-950 font-black px-2.5 py-0.5 rounded-full bg-emerald-200 border-2 border-slate-900 shadow-neo-sm">
-                    Live Engine
-                  </span>
-                </div>
-
-                {/* 1. Color Composition & Print Sides */}
-                <div className="p-3.5 rounded-2xl bg-slate-50 border-2 border-slate-900 shadow-neo-sm space-y-3">
-                  <div className="text-[11px] font-black text-slate-950 uppercase tracking-wider flex items-center gap-1.5">
-                    <Palette className="w-3.5 h-3.5 text-slate-950 stroke-[2.2]" />
-                    <span>1. Color & Print Sides</span>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-black text-slate-900 mb-1.5">Color Mode</label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setColorMode('BW')}
-                        className={`p-2.5 rounded-xl border-2 text-left transition-all ${
-                          colorMode === 'BW'
-                            ? 'border-slate-900 bg-slate-950 text-white shadow-neo font-bold'
-                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-50 shadow-neo-sm'
-                        }`}
-                      >
-                        <div className="text-xs font-black">Black & White</div>
-                        <div className={`text-[10px] font-medium ${colorMode === 'BW' ? 'text-slate-300' : 'text-slate-500'}`}>Sharp Monochrome</div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setColorMode('COLOR')}
-                        className={`p-2.5 rounded-xl border-2 text-left transition-all ${
-                          colorMode === 'COLOR'
-                            ? 'border-slate-900 bg-blue-600 text-white shadow-neo font-bold'
-                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-50 shadow-neo-sm'
-                        }`}
-                      >
-                        <div className="text-xs font-black">Full Color</div>
-                        <div className={`text-[10px] font-medium ${colorMode === 'COLOR' ? 'text-blue-100' : 'text-brand-600'}`}>Rich Vibrant Ink</div>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-black text-slate-900 mb-1.5">Sides & Duplex</label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setPrintSide('SINGLE')}
-                        className={`p-2.5 rounded-xl border-2 text-left transition-all ${
-                          printSide === 'SINGLE'
-                            ? 'border-slate-900 bg-slate-950 text-white shadow-neo font-bold'
-                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-50 shadow-neo-sm'
-                        }`}
-                      >
-                        <div className="text-xs font-black">Single Sided</div>
-                        <div className={`text-[10px] font-medium ${printSide === 'SINGLE' ? 'text-slate-300' : 'text-slate-500'}`}>1 Side / Sheet</div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPrintSide('DOUBLE')}
-                        className={`p-2.5 rounded-xl border-2 text-left transition-all ${
-                          printSide === 'DOUBLE'
-                            ? 'border-slate-900 bg-emerald-600 text-white shadow-neo font-bold'
-                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-50 shadow-neo-sm'
-                        }`}
-                      >
-                        <div className="text-xs font-black">Double Sided</div>
-                        <div className={`text-[10px] font-semibold ${printSide === 'DOUBLE' ? 'text-emerald-100' : 'text-emerald-700'}`}>Save 50% Paper</div>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 2. Pages to Print (Adobe Acrobat-Grade Accurate Range Selector) */}
-                <div className="p-3.5 rounded-2xl bg-slate-50 border-2 border-slate-900 shadow-neo-sm space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="text-[11px] font-black text-slate-950 uppercase tracking-wider flex items-center gap-1.5">
-                      <Layers className="w-3.5 h-3.5 text-slate-950 stroke-[2.2]" />
-                      <span>2. Pages to Print &amp; Copies</span>
-                    </div>
-                    <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-emerald-200 border border-slate-900 text-slate-950">
-                      {selectedPageNumbers.length} / {pagesList.length} selected
-                    </span>
-                  </div>
-
-                  {/* Copies Row */}
-                  <div>
-                    <label className="block text-[11px] font-black text-slate-900 mb-1">Copies</label>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setCopies((c) => Math.max(1, c - 1))}
-                        className="w-9 h-9 rounded-xl bg-white border-2 border-slate-900 hover:bg-slate-100 text-slate-950 font-black flex items-center justify-center transition-all shadow-neo-sm cursor-pointer"
-                      >
-                        <Minus className="w-4 h-4 stroke-[2.5]" />
-                      </button>
-                      <input
-                        type="number"
-                        min={1}
-                        max={999}
-                        value={copies}
-                        onChange={(e) => setCopies(Math.max(1, Math.min(999, Number(e.target.value) || 1)))}
-                        className="w-16 text-center py-1.5 bg-white border-2 border-slate-900 rounded-xl font-black text-xs text-slate-950 shadow-neo-sm"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setCopies((c) => Math.min(999, c + 1))}
-                        className="w-9 h-9 rounded-xl bg-white border-2 border-slate-900 hover:bg-slate-100 text-slate-950 font-black flex items-center justify-center transition-all shadow-neo-sm cursor-pointer"
-                      >
-                        <Plus className="w-4 h-4 stroke-[2.5]" />
-                      </button>
-
-                      <div className="flex items-center gap-1 ml-auto">
-                        {[1, 2, 5, 10].map((num) => (
-                          <button
-                            key={num}
-                            type="button"
-                            onClick={() => setCopies(num)}
-                            className={`px-2 py-1 rounded-lg text-[10px] font-black transition-all border-2 border-slate-900 ${
-                              copies === num ? 'bg-slate-950 text-white shadow-neo-sm' : 'bg-white text-slate-950 hover:bg-slate-100 shadow-neo-sm'
-                            }`}
-                          >
-                            {num}x
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Pages to Print Radio Group: All | Current | Pages [1 - N] */}
-                  <div className="p-3 rounded-xl bg-white border-2 border-slate-900 shadow-neo-sm space-y-2.5">
-                    <div className="flex items-center flex-wrap gap-3 text-xs font-black text-slate-950">
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <div className="flex-1 flex flex-col items-center gap-1">
+                      {pagesList.length > 1 && (
                         <input
-                          type="radio"
-                          name="pagesToPrint"
-                          checked={pageRangeMode === 'ALL'}
-                          onChange={() => setPageRangeMode('ALL')}
-                          className="w-4 h-4 accent-slate-950 cursor-pointer"
+                          type="range"
+                          min={0}
+                          max={pagesList.length - 1}
+                          value={activePageIndex}
+                          onChange={(e) => setActivePageIndex(Number(e.target.value))}
+                          className="w-full accent-brand-600 cursor-pointer"
                         />
-                        <span>All</span>
-                      </label>
-
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="radio"
-                          name="pagesToPrint"
-                          checked={pageRangeMode === 'CURRENT'}
-                          onChange={() => {
-                            setPageRangeMode('CURRENT');
-                            setPageSubset('ALL');
-                          }}
-                          className="w-4 h-4 accent-slate-950 cursor-pointer"
-                        />
-                        <span>Current (P.{activePageIndex + 1})</span>
-                      </label>
-
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="radio"
-                          name="pagesToPrint"
-                          checked={pageRangeMode === 'CUSTOM'}
-                          onChange={() => {
-                            setPageRangeMode('CUSTOM');
-                            if (!customRangeString.trim()) {
-                              setCustomRangeString(`1-${pagesList.length}`);
-                            }
-                          }}
-                          className="w-4 h-4 accent-slate-950 cursor-pointer"
-                        />
-                        <span>Pages</span>
-                      </label>
-
-                      <input
-                        type="text"
-                        placeholder={`1-${pagesList.length} (e.g. 1-3, 5)`}
-                        value={pageRangeMode === 'CUSTOM' ? customRangeString : pageRangeMode === 'CURRENT' ? `${activePageIndex + 1}` : `1-${pagesList.length}`}
-                        onFocus={() => {
-                          if (pageRangeMode !== 'CUSTOM') {
-                            setPageRangeMode('CUSTOM');
-                            if (!customRangeString.trim()) {
-                              setCustomRangeString(`1-${pagesList.length}`);
-                            }
-                          }
-                        }}
-                        onChange={(e) => {
-                          setPageRangeMode('CUSTOM');
-                          setCustomRangeString(e.target.value);
-                        }}
-                        className="flex-1 min-w-[110px] px-2.5 py-1 text-xs bg-slate-50 border-2 border-slate-900 rounded-lg text-slate-950 font-mono font-black focus:bg-white focus:outline-none"
-                      />
-                    </div>
-
-                    {selectedPageNumbers.length === 0 && (
-                      <div className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-300 px-2.5 py-1 rounded-lg">
-                        Enter a valid page number or range between 1 and {pagesList.length} (e.g. 1-2 or 1,3).
-                      </div>
-                    )}
-
-                    {/* Expandable More Options (Subset: Odd/Even/All + Reverse) */}
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => setShowMorePageOptions((s) => !s)}
-                        className="text-[11px] font-black text-brand-700 hover:text-brand-900 inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        {showMorePageOptions ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                        <span>More Options (Odd / Even / Reverse)</span>
-                      </button>
-
-                      {showMorePageOptions && (
-                        <div className="mt-2 pt-2 border-t border-slate-200 space-y-2">
-                          <div className="grid grid-cols-3 gap-1.5">
-                            {[
-                              { id: 'ALL', label: 'All in Range' },
-                              { id: 'ODD', label: 'Odd Only' },
-                              { id: 'EVEN', label: 'Even Only' },
-                            ].map((opt) => (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                disabled={pageRangeMode === 'CURRENT'}
-                                onClick={() => setPageSubset(opt.id as any)}
-                                className={`py-1.5 px-2 rounded-lg text-[10px] font-black border-2 border-slate-900 transition-all cursor-pointer disabled:opacity-40 ${
-                                  pageSubset === opt.id
-                                    ? 'bg-slate-950 text-white'
-                                    : 'bg-slate-50 text-slate-950 hover:bg-slate-100'
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            ))}
-                          </div>
-
-                          <label className="inline-flex items-center gap-2 text-[11px] font-bold text-slate-800 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={reversePages}
-                              onChange={(e) => setReversePages(e.target.checked)}
-                              className="w-3.5 h-3.5 accent-slate-950 cursor-pointer"
-                            />
-                            <span>Reverse pages order</span>
-                          </label>
-                        </div>
                       )}
+                      <span className="text-xs font-black text-slate-950 font-mono">
+                        Page {activePageIndex + 1} of {pagesList.length}
+                      </span>
                     </div>
-                  </div>
-                </div>
 
-                {/* 3. Page Sizing & Handling + Orientation (Acrobat Style) */}
-                <div className="p-3.5 rounded-2xl bg-slate-50 border-2 border-slate-900 shadow-neo-sm space-y-3">
-                  <div className="text-[11px] font-black text-slate-950 uppercase tracking-wider flex items-center gap-1.5">
-                    <FileText className="w-3.5 h-3.5 text-slate-950 stroke-[2.2]" />
-                    <span>3. Page Sizing, Orientation &amp; Paper</span>
-                  </div>
-
-                  {/* Size | Multiple Handling Switcher */}
-                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-white border-2 border-slate-900 shadow-neo-sm">
                     <button
                       type="button"
-                      onClick={() => {
-                        setHandlingMode('SIZE');
-                        setPagesPerSheet(1);
-                      }}
-                      className={`py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                        handlingMode === 'SIZE' ? 'bg-slate-950 text-white' : 'text-slate-950 hover:bg-slate-100'
-                      }`}
+                      disabled={activePageIndex >= pagesList.length - 1}
+                      onClick={() => setActivePageIndex((p) => Math.min(pagesList.length - 1, p + 1))}
+                      className="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 border-2 border-slate-900 text-slate-950 text-xs font-black shadow-neo-sm disabled:opacity-40 transition-all cursor-pointer"
                     >
-                      Size
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setHandlingMode('MULTIPLE');
-                        if (pagesPerSheet === 1) setPagesPerSheet(2);
-                      }}
-                      className={`py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                        handlingMode === 'MULTIPLE' ? 'bg-slate-950 text-white' : 'text-slate-950 hover:bg-slate-100'
-                      }`}
-                    >
-                      Multiple (N-Up)
+                      &gt;
                     </button>
                   </div>
 
-                  {handlingMode === 'SIZE' ? (
-                    <div className="p-3 rounded-xl bg-white border-2 border-slate-900 shadow-neo-sm space-y-2 text-xs font-bold text-slate-900">
-                      <div className="grid grid-cols-2 gap-2">
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="radio"
-                            name="sizingMode"
-                            checked={scaling === 'FIT'}
-                            onChange={() => setScaling('FIT')}
-                            className="w-4 h-4 accent-slate-950 cursor-pointer"
-                          />
-                          <span>Fit</span>
-                        </label>
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="radio"
-                            name="sizingMode"
-                            checked={scaling === 'ACTUAL'}
-                            onChange={() => setScaling('ACTUAL')}
-                            className="w-4 h-4 accent-slate-950 cursor-pointer"
-                          />
-                          <span>Actual size</span>
-                        </label>
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="radio"
-                            name="sizingMode"
-                            checked={scaling === 'SHRINK'}
-                            onChange={() => setScaling('SHRINK')}
-                            className="w-4 h-4 accent-slate-950 cursor-pointer"
-                          />
-                          <span>Shrink oversized</span>
-                        </label>
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="radio"
-                            name="sizingMode"
-                            checked={scaling === 'CUSTOM'}
-                            onChange={() => setScaling('CUSTOM')}
-                            className="w-4 h-4 accent-slate-950 cursor-pointer"
-                          />
-                          <span>Custom Scale</span>
-                        </label>
-                      </div>
-
-                      {scaling === 'CUSTOM' && (
-                        <div className="flex items-center gap-2 pt-1">
-                          <span className="text-[11px] font-black text-slate-700">Scale %:</span>
-                          <input
-                            type="number"
-                            min={25}
-                            max={200}
-                            value={customScalePercent}
-                            onChange={(e) => setCustomScalePercent(Math.max(25, Math.min(200, Number(e.target.value) || 100)))}
-                            className="w-20 px-2.5 py-1 bg-slate-50 border-2 border-slate-900 rounded-lg text-xs font-black text-center"
-                          />
-                          <span className="text-[11px] font-bold text-slate-600">%</span>
-                        </div>
-                      )}
-
-                      <label className="flex items-center gap-2 pt-1.5 border-t border-slate-200 text-[11px] font-bold text-slate-800 cursor-pointer">
+                  {/* Compact Horizontal Page Checkboxes Strip */}
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1 pt-2 border-t-2 border-slate-200">
+                    {pagesList.map((page, idx) => (
+                      <div
+                        key={page.id}
+                        onClick={() => setActivePageIndex(idx)}
+                        className={`px-2.5 py-1.5 rounded-xl border-2 shrink-0 flex items-center gap-1.5 cursor-pointer text-[11px] font-black transition-all ${
+                          activePageIndex === idx
+                            ? 'border-slate-900 bg-blue-100 text-slate-950 shadow-neo-sm'
+                            : page.selected
+                            ? 'border-slate-900 bg-white text-slate-950 hover:bg-slate-50'
+                            : 'border-slate-300 bg-slate-100 text-slate-400'
+                        }`}
+                      >
                         <input
                           type="checkbox"
-                          checked={chooseSourceByPdfSize}
-                          onChange={(e) => setChooseSourceByPdfSize(e.target.checked)}
+                          checked={page.selected}
+                          onChange={(e) => {
+                            e.stopPropagation();
+                            handleTogglePageSelect(idx);
+                          }}
                           className="w-3.5 h-3.5 accent-slate-950 cursor-pointer"
                         />
-                        <span>Choose paper source by PDF page size</span>
-                      </label>
-                    </div>
-                  ) : (
-                    <div className="p-3 rounded-xl bg-white border-2 border-slate-900 shadow-neo-sm space-y-2">
-                      <label className="block text-[11px] font-black text-slate-900">Pages Per Sheet</label>
-                      <select
-                        value={pagesPerSheet}
-                        onChange={(e) => setPagesPerSheet(Number(e.target.value) as any)}
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-slate-50 border-2 border-slate-900 text-xs font-bold text-slate-950"
-                      >
-                        <option value={1}>1 Page / Sheet</option>
-                        <option value={2}>2 Pages (Side-by-side)</option>
-                        <option value={4}>4 Pages (Compact)</option>
-                        <option value={6}>6 Pages / Sheet</option>
-                        <option value={9}>9 Pages / Sheet</option>
-                      </select>
-                    </div>
-                  )}
-
-                  {/* Orientation Selector: Auto | Portrait | Landscape */}
-                  <div>
-                    <label className="block text-[11px] font-black text-slate-900 mb-1.5">Orientation</label>
-                    <div className="grid grid-cols-3 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setOrientation('AUTO')}
-                        className={`p-2 rounded-xl border-2 text-center transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
-                          orientation === 'AUTO'
-                            ? 'border-slate-900 bg-amber-300 text-slate-950 shadow-neo font-black'
-                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-100 shadow-neo-sm font-bold'
-                        }`}
-                      >
-                        <Maximize2 className="w-4 h-4 stroke-[2.2]" />
-                        <span className="text-[11px] leading-none">Auto</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setOrientation('PORTRAIT')}
-                        className={`p-2 rounded-xl border-2 text-center transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
-                          orientation === 'PORTRAIT'
-                            ? 'border-slate-900 bg-slate-950 text-white shadow-neo font-black'
-                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-100 shadow-neo-sm font-bold'
-                        }`}
-                      >
-                        <span className="w-3.5 h-5 rounded-[3px] border-2 border-current inline-block" />
-                        <span className="text-[11px] leading-none">Portrait</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setOrientation('LANDSCAPE')}
-                        className={`p-2 rounded-xl border-2 text-center transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
-                          orientation === 'LANDSCAPE'
-                            ? 'border-slate-900 bg-brand-600 text-white shadow-neo font-black'
-                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-100 shadow-neo-sm font-bold'
-                        }`}
-                      >
-                        <span className="w-5 h-3.5 rounded-[3px] border-2 border-current inline-block my-[3px]" />
-                        <span className="text-[11px] leading-none">Landscape</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Paper Size & Quality GSM */}
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] font-black text-slate-900 mb-1">Paper Size</label>
-                      <select
-                        value={paperSize}
-                        onChange={(e) => setPaperSize(e.target.value)}
-                        className="w-full px-2.5 py-2 rounded-xl bg-white border-2 border-slate-900 text-xs font-bold text-slate-950 shadow-neo-sm"
-                      >
-                        <option value="A4">A4 (210 × 297 mm)</option>
-                        <option value="A3">A3 (297 × 420 mm)</option>
-                        <option value="A5">A5 (148 × 210 mm)</option>
-                        <option value="LEGAL">Legal (8.5 × 14 in)</option>
-                        <option value="LETTER">Letter (8.5 × 11 in)</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-black text-slate-900 mb-1">Quality GSM</label>
-                      <select
-                        value={paperGsm}
-                        onChange={(e) => setPaperGsm(e.target.value)}
-                        className="w-full px-2.5 py-2 rounded-xl bg-white border-2 border-slate-900 text-xs font-bold text-slate-950 shadow-neo-sm"
-                      >
-                        <option value="75">75 GSM Standard</option>
-                        <option value="80">80 GSM Bond (+₹1)</option>
-                        <option value="100">100 GSM Bond (+₹2)</option>
-                        <option value="glossy">Glossy Photo (+₹10)</option>
-                        <option value="matte">Matte Paper (+₹8)</option>
-                      </select>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 4. Print Note (Optional) */}
-                <div className="p-3.5 rounded-2xl bg-slate-50 border-2 border-slate-900 shadow-neo-sm space-y-2">
-                  <div className="text-[11px] font-black text-slate-950 uppercase tracking-wider flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-slate-950 stroke-[2.2]" />
-                    <span>4. Print Note (Optional)</span>
-                  </div>
-
-                  <div>
-                    <input
-                      type="text"
-                      placeholder="Optional note for counter (e.g. print urgently)..."
-                      value={customNotes}
-                      onChange={(e) => setCustomNotes(e.target.value)}
-                      className="w-full px-3 py-2 text-xs bg-white border-2 border-slate-900 rounded-xl text-slate-950 font-medium placeholder-slate-400 shadow-neo-sm"
-                    />
+                        <span>P.{idx + 1}</span>
+                      </div>
+                    ))}
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* BOTTOM: Smart Price Calculation Summary Bar */}
+            {/* BOTTOM: Smart Price Calculation & Payment Action Bar */}
             <div className="p-5 rounded-3xl bg-white border-2 border-slate-900 shadow-neo-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="text-[11px] font-black text-slate-900 uppercase tracking-wider">
-                  REAL-TIME SMART PRICE ENGINE
+                  PRINT SUMMARY &amp; LIVE RATE
                 </div>
-                <div className="flex items-baseline gap-2">
+                <div className="flex items-baseline gap-2 flex-wrap">
                   <span className="text-2xl sm:text-3xl font-black text-slate-950 font-outfit">
                     ₹{priceCalculation.grandTotal.toFixed(2)}
                   </span>
                   <span className="text-xs text-slate-600 font-bold">
-                    ({priceCalculation.totalSheets} sheets • {copies} {copies === 1 ? 'copy' : 'copies'})
+                    ({priceCalculation.totalSheets} sheets • {copies} {copies === 1 ? 'copy' : 'copies'} • {colorMode === 'COLOR' ? 'Color' : 'B&W'})
                   </span>
                   {priceCalculation.discount > 0 && (
                     <span className="text-[11px] font-black text-slate-950 bg-emerald-200 px-2.5 py-0.5 rounded-full border-2 border-slate-900 shadow-neo-sm">
                       Saved ₹{priceCalculation.discount.toFixed(2)} ({priceCalculation.discountPercent}% bulk off)
                     </span>
                   )}
-                </div>
-
-                <div className="text-[10px] text-slate-700 font-bold flex items-center gap-2 flex-wrap">
-                  <span>Print: ₹{priceCalculation.printingCost}</span>
-                  {priceCalculation.paperCost > 0 && <span>• Paper: ₹{priceCalculation.paperCost}</span>}
-                  <span>• GST Included</span>
                 </div>
               </div>
 

@@ -319,11 +319,37 @@ export class OrdersService {
     };
   }
 
-  private getRazorpayCredentials(): { keyId: string; keySecret: string } {
-    const keyId =
+  private async getRazorpayCredentials(): Promise<{
+    keyId: string;
+    keySecret: string;
+  }> {
+    let keyId =
       process.env.RAZORPAY_KEY_ID || process.env.PAYMENT_KEY_ID || '';
-    const keySecret =
+    let keySecret =
       process.env.RAZORPAY_KEY_SECRET || process.env.PAYMENT_KEY_SECRET || '';
+
+    const isPlaceholder =
+      !keyId ||
+      !keySecret ||
+      keyId.includes('demo_key') ||
+      keySecret.includes('demo_secret');
+
+    if (isPlaceholder) {
+      try {
+        const res: any = await this.prisma.$runCommandRaw({
+          find: 'platform_settings',
+          filter: { _id: 'razorpay' },
+          limit: 1,
+        });
+        const doc = res?.cursor?.firstBatch?.[0];
+        if (doc?.keyId && doc?.keySecret) {
+          keyId = String(doc.keyId);
+          keySecret = String(doc.keySecret);
+        }
+      } catch (err) {
+        // Fallback lookup failed; fall through to configuration error
+      }
+    }
 
     if (
       !keyId ||
@@ -332,7 +358,7 @@ export class OrdersService {
       keySecret.includes('demo_secret')
     ) {
       throw new InternalServerErrorException(
-        'Razorpay API credentials are not configured on the server (set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET).',
+        'Razorpay API credentials are not configured on the server.',
       );
     }
 
@@ -356,7 +382,7 @@ export class OrdersService {
       throw new BadRequestException('Order is already paid');
     }
 
-    const { keyId, keySecret } = this.getRazorpayCredentials();
+    const { keyId, keySecret } = await this.getRazorpayCredentials();
     const amountPaise = Math.max(100, Math.round((order.total || 1) * 100));
     const basicAuth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
 
@@ -412,7 +438,7 @@ export class OrdersService {
       throw new BadRequestException('Incomplete Razorpay verification payload');
     }
 
-    const { keySecret } = this.getRazorpayCredentials();
+    const { keySecret } = await this.getRazorpayCredentials();
     const expectedSignature = crypto
       .createHmac('sha256', keySecret)
       .update(`${dto.razorpay_order_id}|${dto.razorpay_payment_id}`)
