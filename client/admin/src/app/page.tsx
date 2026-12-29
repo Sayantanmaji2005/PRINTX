@@ -90,7 +90,7 @@ export default function SuperAdminDashboard() {
     }
     return null;
   });
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(!data);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatus, setFilterStatus] = useState('ALL');
 
@@ -1029,9 +1029,14 @@ export default function SuperAdminDashboard() {
 
             {/* Shop Cards Grid with Live Countdowns */}
             {loading && (!data?.recentShops || data.recentShops.length === 0) ? (
-              <div className="p-12 text-center text-xs text-slate-400 flex items-center justify-center gap-2 bg-white rounded-3xl border border-blue-100">
-                <RefreshCw className="w-4 h-4 animate-spin text-brand-600" />
-                <span>Fetching all shops and live telemetry...</span>
+              <div className="p-10 text-center text-xs text-slate-800 flex flex-col items-center justify-center gap-3 bg-white rounded-3xl border-2 border-slate-900 shadow-neo">
+                <div className="relative flex items-center justify-center w-14 h-14">
+                  <div className="absolute inset-0 rounded-full border-4 border-slate-200 border-t-slate-950 animate-spin" />
+                  <div className="w-9 h-9 rounded-xl bg-slate-950 border-2 border-slate-900 flex items-center justify-center text-white">
+                    <Printer className="w-4 h-4 stroke-[2.2]" />
+                  </div>
+                </div>
+                <span className="font-black text-slate-950 font-outfit">Fetching all shops and live telemetry...</span>
               </div>
             ) : filteredShops && filteredShops.length > 0 ? (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1138,7 +1143,7 @@ export default function SuperAdminDashboard() {
                         <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-50/80 via-blue-50/40 to-white border border-emerald-200/80 text-slate-900 shadow-xs relative overflow-hidden my-4">
                           <div className="flex items-center justify-between pb-2 border-b border-emerald-100 text-xs">
                             <div className="flex items-center gap-1.5 text-emerald-800 font-bold">
-                              <Clock className="w-4 h-4 text-emerald-600 animate-spin" />
+                              <Clock className="w-4 h-4 text-emerald-600" />
                               <span>LIVE SUBSCRIPTION COUNTDOWN (₹299/mo)</span>
                             </div>
                             <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">

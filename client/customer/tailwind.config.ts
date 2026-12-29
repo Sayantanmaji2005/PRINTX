@@ -29,6 +29,9 @@ const config: Config = {
         sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
         outfit: ['Outfit', 'sans-serif'],
       },
+      borderWidth: {
+        3: '3px',
+      },
       boxShadow: {
         glow: '0 0 25px -5px rgba(12, 143, 233, 0.3)',
         neo: '4px 4px 0px 0px #0f172a',

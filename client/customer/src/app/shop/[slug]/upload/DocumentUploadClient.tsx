@@ -97,7 +97,7 @@ export default function DocumentUploadAndPrintFlowPage() {
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
-  const [sourceDrive, setSourceDrive] = useState(false);
+  const hasExplicitModePresetRef = useRef(false);
 
   // Step 2: PRINTX Document Editor State
   const [pagesList, setPagesList] = useState<PageItem[]>([]);
@@ -118,9 +118,7 @@ export default function DocumentUploadAndPrintFlowPage() {
   const [margins, setMargins] = useState<'NORMAL' | 'NARROW' | 'NONE'>('NORMAL');
   const [collation, setCollation] = useState(true);
 
-  // Additional Finishing Services
-  const [bindingOption, setBindingOption] = useState<'NONE' | 'STAPLE' | 'SPIRAL' | 'COMB' | 'HARDCOVER'>('NONE');
-  const [laminationOption, setLaminationOption] = useState<'NONE' | 'GLOSS' | 'MATTE'>('NONE');
+  // Optional Print Instructions
   const [customNotes, setCustomNotes] = useState('');
 
   // Mobile Bottom Sheet toggle
@@ -239,33 +237,31 @@ export default function DocumentUploadAndPrintFlowPage() {
         console.warn('Shop details delayed:', err?.message);
       });
 
-    // 5-minute keep-alive ping to prevent Render free instance from sleeping
-    const keepAlive = setInterval(() => {
-      fetch(`${API_BASE_URL}/shops/all`, { cache: 'no-store' }).catch(() => {});
-    }, 4 * 60 * 1000);
-
-    return () => clearInterval(keepAlive);
-
+    // Read query params & presets before returning cleanup
     if (typeof window !== 'undefined') {
-      const search = window.location.search;
-      if (search.includes('source=drive')) {
-        setSourceDrive(true);
+      const searchParams = new URLSearchParams(window.location.search);
+      const modeParam = searchParams.get('mode')?.toLowerCase();
+      if (modeParam === 'color') {
+        setColorMode('COLOR');
+        hasExplicitModePresetRef.current = true;
+      } else if (modeParam === 'bw') {
+        setColorMode('BW');
+        hasExplicitModePresetRef.current = true;
       }
-      if (search.includes('mode=camera')) {
+
+      if (searchParams.get('camera') === '1' || modeParam === 'camera') {
         setTimeout(() => cameraInputRef.current?.click(), 300);
       }
 
-      // Load presets saved from specialized shop services
+      const presetColor = sessionStorage.getItem('printx_preset_color');
+      if (!modeParam && (presetColor === 'COLOR' || presetColor === 'BW')) {
+        setColorMode(presetColor);
+        hasExplicitModePresetRef.current = true;
+      }
       const presetPaper = sessionStorage.getItem('printx_preset_paper');
       if (presetPaper) setPaperGsm(presetPaper);
-      const presetColor = sessionStorage.getItem('printx_preset_color');
-      if (presetColor) setColorMode(presetColor as any);
       const presetSide = sessionStorage.getItem('printx_preset_side');
-      if (presetSide) setPrintSide(presetSide as any);
-      const presetBinding = sessionStorage.getItem('printx_preset_binding');
-      if (presetBinding) setBindingOption(presetBinding as any);
-      const presetLamination = sessionStorage.getItem('printx_preset_lamination');
-      if (presetLamination) setLaminationOption(presetLamination as any);
+      if (presetSide === 'SINGLE' || presetSide === 'DOUBLE') setPrintSide(presetSide);
       const presetSize = sessionStorage.getItem('printx_preset_size');
       if (presetSize) setPaperSize(presetSize);
       const presetCopies = sessionStorage.getItem('printx_preset_copies');
@@ -273,6 +269,13 @@ export default function DocumentUploadAndPrintFlowPage() {
       const presetNotes = sessionStorage.getItem('printx_preset_notes');
       if (presetNotes) setCustomNotes(presetNotes);
     }
+
+    // 5-minute keep-alive ping to prevent Render free instance from sleeping
+    const keepAlive = setInterval(() => {
+      fetch(`${API_BASE_URL}/shops/all`, { cache: 'no-store' }).catch(() => {});
+    }, 4 * 60 * 1000);
+
+    return () => clearInterval(keepAlive);
   }, [slug, router]);
 
   // Synchronize Page List when document is analyzed
@@ -291,7 +294,7 @@ export default function DocumentUploadAndPrintFlowPage() {
       setPagesList(initialPages);
       setActivePageIndex(0);
 
-      if (processedDoc.detectedColorPages > 0) {
+      if (!hasExplicitModePresetRef.current && processedDoc.detectedColorPages > 0) {
         setColorMode('COLOR');
       }
     }
@@ -436,18 +439,7 @@ export default function DocumentUploadAndPrintFlowPage() {
     else if (paperGsm === 'matte') paperGsmSurchargePerSheet = 8.0;
 
     const paperCost = totalSheets * paperGsmSurchargePerSheet;
-
-    // Finishing Surcharges matching official landing page
-    let finishingCost = 0;
-    if (bindingOption === 'STAPLE') finishingCost += 5.0 * copies;
-    else if (bindingOption === 'SPIRAL') finishingCost += 35.0 * copies;
-    else if (bindingOption === 'COMB') finishingCost += 35.0 * copies;
-    else if (bindingOption === 'HARDCOVER') finishingCost += 220.0 * copies;
-
-    if (laminationOption === 'GLOSS') finishingCost += 20.0 * totalSheets;
-    else if (laminationOption === 'MATTE') finishingCost += 25.0 * totalSheets;
-
-    const subtotal = printingCost + paperCost + finishingCost;
+    const subtotal = printingCost + paperCost;
 
     // Tiered Bulk Discounts
     let discountPercent = 0;
@@ -464,12 +456,11 @@ export default function DocumentUploadAndPrintFlowPage() {
       pricePerSheet,
       printingCost: Math.round(printingCost * 100) / 100,
       paperCost: Math.round(paperCost * 100) / 100,
-      finishingCost: Math.round(finishingCost * 100) / 100,
       discount: Math.round(discountAmount * 100) / 100,
       discountPercent: discountPercent * 100,
       grandTotal,
     };
-  }, [pagesList, pagesPerSheet, printSide, copies, colorMode, paperSize, paperGsm, bindingOption, laminationOption, shop]);
+  }, [pagesList, pagesPerSheet, printSide, copies, colorMode, paperSize, paperGsm, shop]);
 
   // Client-side image optimization for fast mobile uploads
   const optimizeImageForUpload = async (inputFile: File): Promise<File> => {
@@ -789,7 +780,7 @@ export default function DocumentUploadAndPrintFlowPage() {
         printSide: safePrintSide,
         copies,
         pageRange: pageRangeMode === 'ALL' ? 'all' : customRangeString || 'selected',
-        notes: customNotes.trim() ? `${customNotes} | Binding: ${bindingOption} | Paper: ${paperGsm}GSM` : `Binding: ${bindingOption} | Paper: ${paperGsm}GSM`,
+        notes: customNotes.trim() ? `${customNotes.trim()} | Paper: ${paperGsm}GSM` : `Paper: ${paperGsm}GSM`,
         clientTotal: priceCalculation.grandTotal,
       });
 
@@ -1030,14 +1021,21 @@ export default function DocumentUploadAndPrintFlowPage() {
               </div>
             )}
 
-            {/* Upload Progress Loader with Dynamic Stage Messages */}
+            {/* Upload Progress Loader with Smooth Dual-Ring Spinner & Shimmer Bar */}
             {uploading && (
               <div className="p-8 rounded-3xl bg-white border-2 border-slate-900 shadow-neo-lg text-center flex flex-col items-center">
-                <div className="relative flex items-center justify-center w-16 h-16 mb-4">
-                  <div className="absolute inset-0 rounded-full border-3 border-slate-300 border-t-slate-950 animate-spin" />
-                  <div className="w-10 h-10 rounded-2xl bg-slate-950 border-2 border-slate-900 flex items-center justify-center text-white shadow-neo-sm">
-                    <UploadCloud className="w-5 h-5 stroke-[2.2]" />
+                <div className="relative flex items-center justify-center w-20 h-20 mb-4">
+                  <div className="absolute inset-0 rounded-full border-4 border-slate-200" />
+                  <div className="absolute inset-0 rounded-full border-4 border-transparent border-t-brand-600 border-r-slate-950 animate-spin" />
+                  <div className="w-12 h-12 rounded-2xl bg-slate-950 border-2 border-slate-900 flex items-center justify-center text-white shadow-neo-sm">
+                    <UploadCloud className="w-6 h-6 stroke-[2.2]" />
                   </div>
+                </div>
+
+                <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-blue-100 border-2 border-slate-900 text-[11px] font-black text-slate-950 mb-2 shadow-neo-sm">
+                  <span>{uploadProgress}%</span>
+                  <span>•</span>
+                  <span>Processing</span>
                 </div>
 
                 <h2 className="text-base font-black text-slate-950 font-outfit">
@@ -1047,11 +1045,13 @@ export default function DocumentUploadAndPrintFlowPage() {
                   {uploadSubMessage || `Scanning page count & print rates (${uploadProgress}%)`}
                 </p>
 
-                <div className="w-full bg-slate-100 rounded-full h-3 mt-4 overflow-hidden max-w-xs border-2 border-slate-900 shadow-neo-sm">
+                <div className="w-full bg-slate-100 rounded-full h-3.5 mt-4 overflow-hidden max-w-xs border-2 border-slate-900 shadow-neo-sm relative">
                   <div
-                    className="bg-brand-600 h-full rounded-full transition-all duration-300"
-                    style={{ width: `${uploadProgress}%` }}
-                  />
+                    className="bg-brand-600 h-full rounded-full transition-all duration-300 relative overflow-hidden"
+                    style={{ width: `${Math.max(8, uploadProgress)}%` }}
+                  >
+                    <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/35 to-transparent animate-shimmer-bar" />
+                  </div>
                 </div>
               </div>
             )}
@@ -1546,47 +1546,17 @@ export default function DocumentUploadAndPrintFlowPage() {
                   )}
                 </div>
 
-                {/* 4. Finishing, Binding & Special Instructions */}
-                <div className="p-3.5 rounded-2xl bg-slate-50 border-2 border-slate-900 shadow-neo-sm space-y-3">
+                {/* 4. Print Note (Optional) */}
+                <div className="p-3.5 rounded-2xl bg-slate-50 border-2 border-slate-900 shadow-neo-sm space-y-2">
                   <div className="text-[11px] font-black text-slate-950 uppercase tracking-wider flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-slate-950 stroke-[2.2]" />
-                    <span>4. Finishing & Instructions</span>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] font-black text-slate-900 mb-1">Binding Finishing</label>
-                      <select
-                        value={bindingOption}
-                        onChange={(e) => setBindingOption(e.target.value as any)}
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border-2 border-slate-900 text-xs font-bold text-slate-950 shadow-neo-sm"
-                      >
-                        <option value="NONE">No Binding</option>
-                        <option value="STAPLE">Corner Staple (+₹5)</option>
-                        <option value="SPIRAL">Spiral Coil (+₹40)</option>
-                        <option value="COMB">Comb Binding (+₹40)</option>
-                        <option value="HARDCOVER">Hard Cover (+₹250)</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-black text-slate-900 mb-1">Lamination Pouch</label>
-                      <select
-                        value={laminationOption}
-                        onChange={(e) => setLaminationOption(e.target.value as any)}
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border-2 border-slate-900 text-xs font-bold text-slate-950 shadow-neo-sm"
-                      >
-                        <option value="NONE">No Lamination</option>
-                        <option value="GLOSS">Glossy Clear (+₹20)</option>
-                        <option value="MATTE">Matte Velvet (+₹25)</option>
-                      </select>
-                    </div>
+                    <span>4. Print Note (Optional)</span>
                   </div>
 
                   <div>
                     <input
                       type="text"
-                      placeholder="Special note for counter (e.g. staple top-left corner)..."
+                      placeholder="Optional note for counter (e.g. print urgently)..."
                       value={customNotes}
                       onChange={(e) => setCustomNotes(e.target.value)}
                       className="w-full px-3 py-2 text-xs bg-white border-2 border-slate-900 rounded-xl text-slate-950 font-medium placeholder-slate-400 shadow-neo-sm"
@@ -1619,7 +1589,6 @@ export default function DocumentUploadAndPrintFlowPage() {
                 <div className="text-[10px] text-slate-700 font-bold flex items-center gap-2 flex-wrap">
                   <span>Print: ₹{priceCalculation.printingCost}</span>
                   {priceCalculation.paperCost > 0 && <span>• Paper: ₹{priceCalculation.paperCost}</span>}
-                  {priceCalculation.finishingCost > 0 && <span>• Finishing: ₹{priceCalculation.finishingCost}</span>}
                   <span>• GST Included</span>
                 </div>
               </div>
@@ -1629,8 +1598,17 @@ export default function DocumentUploadAndPrintFlowPage() {
                 disabled={creatingOrder || priceCalculation.selectedPagesCount === 0}
                 className="px-6 py-3.5 rounded-2xl bg-brand-600 hover:bg-brand-500 border-2 border-slate-900 text-white font-black text-sm shadow-neo hover:shadow-neo-hover active:translate-x-0.5 active:translate-y-0.5 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
               >
-                <span>{creatingOrder ? 'Creating Order...' : 'Proceed to Instant UPI Payment'}</span>
-                <ArrowRight className="w-4 h-4 stroke-[2.5]" />
+                {creatingOrder ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin stroke-[2.5]" />
+                    <span>Creating Order...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Proceed to Instant UPI Payment</span>
+                    <ArrowRight className="w-4 h-4 stroke-[2.5]" />
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -1745,8 +1723,8 @@ export default function DocumentUploadAndPrintFlowPage() {
                         </div>
 
                         {/* Progress Bar Animation */}
-                        <div className="w-full h-2.5 rounded-full bg-slate-800 border border-slate-700 overflow-hidden">
-                          <div className="h-full bg-emerald-400 rounded-full w-full animate-pulse" />
+                        <div className="w-full h-2.5 rounded-full bg-slate-800 border border-slate-700 overflow-hidden relative">
+                          <div className="h-full bg-emerald-400 rounded-full animate-shimmer-bar" />
                         </div>
 
                         <div className="space-y-1.5 text-[11px] text-slate-300 pt-1 border-t border-slate-800 font-medium">

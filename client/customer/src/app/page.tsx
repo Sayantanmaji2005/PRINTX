@@ -397,7 +397,18 @@ export default function HomePage() {
           </div>
 
           {loading ? (
-            <div className="p-12 text-center text-xs font-bold text-slate-500">Loading live print stations...</div>
+            <div className="p-10 rounded-3xl bg-white border-2 border-slate-900 shadow-neo max-w-md mx-auto flex flex-col items-center justify-center gap-4 text-center">
+              <div className="relative flex items-center justify-center w-16 h-16">
+                <div className="absolute inset-0 rounded-full border-4 border-slate-200 border-t-brand-600 animate-spin" />
+                <div className="w-10 h-10 rounded-2xl bg-slate-950 border-2 border-slate-900 flex items-center justify-center text-white shadow-neo-sm">
+                  <Printer className="w-5 h-5 stroke-[2.2]" />
+                </div>
+              </div>
+              <div>
+                <div className="text-sm font-black text-slate-950 font-outfit">Loading Live Print Stations...</div>
+                <div className="text-[11px] text-slate-600 font-semibold mt-0.5">Checking active counter agents</div>
+              </div>
+            </div>
           ) : shops.length === 0 ? (
             <div className="p-8 rounded-3xl bg-white border-2 border-slate-900 text-center max-w-md mx-auto shadow-neo">
               <div className="w-12 h-12 rounded-2xl bg-amber-200 border-2 border-slate-900 flex items-center justify-center mx-auto mb-3 text-slate-950 shadow-neo-sm">
