@@ -129,6 +129,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
     $copies = if ($printConfig.copies) { [int]$printConfig.copies } else { 1 }
     $mode = if ($printConfig.colorMode) { $printConfig.colorMode } else { "BW" }
     $side = if ($printConfig.printSide) { $printConfig.printSide } else { "SINGLE" }
+    $orientation = if ($printConfig.orientation) { $printConfig.orientation.ToString().ToUpper() } else { "AUTO" }
     $ext = [System.IO.Path]::GetExtension($filePath).ToLower()
     $cleanPath = (Resolve-Path $filePath).Path
     
@@ -141,7 +142,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
         }
     } catch {}
 
-    Write-Host ("[PRINT] Spooling to: " + $printerName + " (Copies: " + $copies + ", Mode: " + $mode + ", Duplex: " + $side + ")") -ForegroundColor Cyan
+    Write-Host ("[PRINT] Spooling to: " + $printerName + " (Copies: " + $copies + ", Mode: " + $mode + ", Duplex: " + $side + ", Orientation: " + $orientation + ")") -ForegroundColor Cyan
 
     # A. If Image (.jpg, .jpeg, .png, .bmp, .webp, .gif, .tif, .tiff), use Native .NET PrintDocument
     if ($ext -in @('.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp')) {
@@ -157,6 +158,13 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
             }
             
             $script:printTargetImage = [System.Drawing.Image]::FromFile($cleanPath)
+            if ($orientation -eq "LANDSCAPE") {
+                $printDoc.DefaultPageSettings.Landscape = $true
+            } elseif ($orientation -eq "PORTRAIT") {
+                $printDoc.DefaultPageSettings.Landscape = $false
+            } else {
+                $printDoc.DefaultPageSettings.Landscape = ($script:printTargetImage.Width -gt $script:printTargetImage.Height)
+            }
             
             $printDoc.add_PrintPage({
                 param($src, $e)
@@ -201,6 +209,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
             $settings = "copies=" + $copies
             if ($mode -eq "COLOR") { $settings += ",color" } else { $settings += ",monochrome" }
             if ($side -eq "DOUBLE") { $settings += ",duplex" } else { $settings += ",simplex" }
+            if ($orientation -eq "LANDSCAPE") { $settings += ",landscape" } elseif ($orientation -eq "PORTRAIT") { $settings += ",portrait" }
 
             Start-Process -FilePath $sumatraExe -ArgumentList "-print-to `"$printerName`" -print-settings `"$settings`" -silent `"$cleanPath`"" -Wait -WindowStyle Hidden
             Write-Host "   [SUCCESS] PDF print spooled successfully via engine." -ForegroundColor Green

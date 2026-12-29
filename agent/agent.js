@@ -203,11 +203,12 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
     const copies = parseInt(printConfig.copies) || 1;
     const isColor = (printConfig.colorMode || '').toUpperCase() === 'COLOR';
     const isDuplex = (printConfig.printSide || '').toUpperCase() === 'DOUBLE';
+    const orientation = (printConfig.orientation || 'AUTO').toUpperCase();
     const cleanPrinter = (printerName || '').trim();
     const ext = path.extname(filePath).toLowerCase();
     const isImage = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp'].includes(ext);
 
-    console.log(`🖨️ Spooling to printer: "${cleanPrinter || 'DEFAULT'}" (Copies: ${copies}, Mode: ${isColor ? 'COLOR' : 'BW'}, Duplex: ${isDuplex ? 'DOUBLE' : 'SINGLE'})`);
+    console.log(`🖨️ Spooling to printer: "${cleanPrinter || 'DEFAULT'}" (Copies: ${copies}, Mode: ${isColor ? 'COLOR' : 'BW'}, Duplex: ${isDuplex ? 'DOUBLE' : 'SINGLE'}, Orientation: ${orientation})`);
 
     if (process.platform === 'win32') {
       const absolutePath = path.resolve(filePath);
@@ -215,6 +216,13 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
       const safePrinter = cleanPrinter.replace(/'/g, "''").replace(/"/g, '""');
 
       if (isImage) {
+        const landscapeRule =
+          orientation === 'LANDSCAPE'
+            ? '$doc.DefaultPageSettings.Landscape = $true;'
+            : orientation === 'PORTRAIT'
+            ? '$doc.DefaultPageSettings.Landscape = $false;'
+            : '$doc.DefaultPageSettings.Landscape = ($script:img.Width -gt $script:img.Height);';
+
         const psScript = `
 Add-Type -AssemblyName System.Drawing;
 $doc = New-Object System.Drawing.Printing.PrintDocument;
@@ -222,6 +230,7 @@ $doc.PrinterSettings.PrinterName = '${safePrinter}';
 $doc.PrinterSettings.Copies = ${copies};
 $doc.DefaultPageSettings.Color = ${isColor ? '$true' : '$false'};
 $script:img = [System.Drawing.Image]::FromFile('${safePath}');
+${landscapeRule}
 $doc.add_PrintPage({
   param($s, $e);
   if ($script:img) {
@@ -257,7 +266,8 @@ if ($script:img) {
 
       const sumatraPath = path.join(__dirname, 'SumatraPDF.exe');
       if (fs.existsSync(sumatraPath)) {
-        const settings = `copies=${copies},${isColor ? 'color' : 'monochrome'},${isDuplex ? 'duplex' : 'simplex'}`;
+        const orientSetting = orientation === 'LANDSCAPE' ? ',landscape' : orientation === 'PORTRAIT' ? ',portrait' : '';
+        const settings = `copies=${copies},${isColor ? 'color' : 'monochrome'},${isDuplex ? 'duplex' : 'simplex'}${orientSetting}`;
         const cmd = cleanPrinter
           ? `"${sumatraPath}" -print-to "${cleanPrinter}" -print-settings "${settings}" -silent "${absolutePath}"`
           : `"${sumatraPath}" -print-to-default -print-settings "${settings}" -silent "${absolutePath}"`;
@@ -287,9 +297,10 @@ if ($script:img) {
       });
     } else {
       // Linux / Mac lp command
+      const lpOrient = orientation === 'LANDSCAPE' ? ' -o landscape' : orientation === 'PORTRAIT' ? ' -o portrait' : '';
       const lpCommand = cleanPrinter
-        ? `lp -d "${cleanPrinter}" -n ${copies} "${filePath}"`
-        : `lp -n ${copies} "${filePath}"`;
+        ? `lp -d "${cleanPrinter}" -n ${copies}${lpOrient} "${filePath}"`
+        : `lp -n ${copies}${lpOrient} "${filePath}"`;
       exec(lpCommand, (err) => {
         if (err) console.warn('lp error:', err.message);
         resolve(true);

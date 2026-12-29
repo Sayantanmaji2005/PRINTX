@@ -182,6 +182,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
     $copies = if ($printConfig.copies) { [int]$printConfig.copies } else { 1 }
     $mode = if ($printConfig.colorMode) { $printConfig.colorMode } else { "BW" }
     $side = if ($printConfig.printSide) { $printConfig.printSide } else { "SINGLE" }
+    $orientation = if ($printConfig.orientation) { $printConfig.orientation.ToString().ToUpper() } else { "AUTO" }
     $ext = [System.IO.Path]::GetExtension($filePath).ToLower()
     $cleanPath = (Resolve-Path $filePath).Path
     
@@ -194,7 +195,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
         }
     } catch {}
 
-    Write-Host ("[PRINT] Spooling to: " + $printerName + " (Copies: " + $copies + ", Mode: " + $mode + ", Duplex: " + $side + ")") -ForegroundColor Cyan
+    Write-Host ("[PRINT] Spooling to: " + $printerName + " (Copies: " + $copies + ", Mode: " + $mode + ", Duplex: " + $side + ", Orientation: " + $orientation + ")") -ForegroundColor Cyan
 
     # A. If Image (.jpg, .jpeg, .png, .bmp, .webp, .gif, .tif, .tiff), use Native .NET PrintDocument
     if ($ext -in @('.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp')) {
@@ -210,6 +211,13 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
             }
             
             $script:printTargetImage = [System.Drawing.Image]::FromFile($cleanPath)
+            if ($orientation -eq "LANDSCAPE") {
+                $printDoc.DefaultPageSettings.Landscape = $true
+            } elseif ($orientation -eq "PORTRAIT") {
+                $printDoc.DefaultPageSettings.Landscape = $false
+            } else {
+                $printDoc.DefaultPageSettings.Landscape = ($script:printTargetImage.Width -gt $script:printTargetImage.Height)
+            }
             
             $printDoc.add_PrintPage({
                 param($sender, $e)
@@ -254,6 +262,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
             $settings = "copies=" + $copies
             if ($mode -eq "COLOR") { $settings += ",color" } else { $settings += ",monochrome" }
             if ($side -eq "DOUBLE") { $settings += ",duplex" } else { $settings += ",simplex" }
+            if ($orientation -eq "LANDSCAPE") { $settings += ",landscape" } elseif ($orientation -eq "PORTRAIT") { $settings += ",portrait" }
 
             $argList = '-print-to "' + $printerName + '" -print-settings "' + $settings + '" -silent "' + $cleanPath + '"'
             Start-Process -FilePath $sumatraExe -ArgumentList $argList -Wait -WindowStyle Hidden
@@ -533,11 +542,12 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
     const copies = parseInt(printConfig.copies) || 1;
     const isColor = (printConfig.colorMode || '').toUpperCase() === 'COLOR';
     const isDuplex = (printConfig.printSide || '').toUpperCase() === 'DOUBLE';
+    const orientation = (printConfig.orientation || 'AUTO').toUpperCase();
     const cleanPrinter = (printerName || '').trim();
     const ext = path.extname(filePath).toLowerCase();
     const isImage = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp'].includes(ext);
 
-    console.log('[PRINT] Spooling: "' + (cleanPrinter || 'DEFAULT') + '" (Copies: ' + copies + ', Mode: ' + (isColor ? 'COLOR' : 'BW') + ', Duplex: ' + (isDuplex ? 'DOUBLE' : 'SINGLE') + ')');
+    console.log('[PRINT] Spooling: "' + (cleanPrinter || 'DEFAULT') + '" (Copies: ' + copies + ', Mode: ' + (isColor ? 'COLOR' : 'BW') + ', Duplex: ' + (isDuplex ? 'DOUBLE' : 'SINGLE') + ', Orientation: ' + orientation + ')');
 
     if (process.platform === 'win32') {
       const absolutePath = path.resolve(filePath);
@@ -545,6 +555,11 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
       const safePrinter = cleanPrinter.replace(/'/g, "''");
 
       if (isImage) {
+        const landscapeRule = orientation === 'LANDSCAPE'
+          ? '$doc.DefaultPageSettings.Landscape = $true;'
+          : orientation === 'PORTRAIT'
+          ? '$doc.DefaultPageSettings.Landscape = $false;'
+          : '$doc.DefaultPageSettings.Landscape = ($script:img.Width -gt $script:img.Height);';
         const psScript = [
           'Add-Type -AssemblyName System.Drawing;',
           '$doc = New-Object System.Drawing.Printing.PrintDocument;',
@@ -552,6 +567,7 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
           '$doc.PrinterSettings.Copies = ' + copies + ';',
           '$doc.DefaultPageSettings.Color = ' + (isColor ? '$true' : '$false') + ';',
           '$script:img = [System.Drawing.Image]::FromFile(' + JSON.stringify(safePath) + ');',
+          landscapeRule,
           '$doc.add_PrintPage({',
           '  param($s, $e);',
           '  if ($script:img) {',
@@ -584,7 +600,8 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
 
       const sumatraPath = path.join(__dirname, 'SumatraPDF.exe');
       if (fs.existsSync(sumatraPath)) {
-        const settings = 'copies=' + copies + ',' + (isColor ? 'color' : 'monochrome') + ',' + (isDuplex ? 'duplex' : 'simplex');
+        const orientSetting = orientation === 'LANDSCAPE' ? ',landscape' : orientation === 'PORTRAIT' ? ',portrait' : '';
+        const settings = 'copies=' + copies + ',' + (isColor ? 'color' : 'monochrome') + ',' + (isDuplex ? 'duplex' : 'simplex') + orientSetting;
         const cmd = cleanPrinter
           ? '"' + sumatraPath + '" -print-to "' + cleanPrinter + '" -print-settings "' + settings + '" -silent "' + absolutePath + '"'
           : '"' + sumatraPath + '" -print-to-default -print-settings "' + settings + '" -silent "' + absolutePath + '"';
@@ -604,9 +621,10 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
 
       exec(psPrint, { windowsHide: true }, () => resolve(true));
     } else {
+      const lpOrient = orientation === 'LANDSCAPE' ? ' -o landscape' : orientation === 'PORTRAIT' ? ' -o portrait' : '';
       const lpCommand = cleanPrinter
-        ? 'lp -d "' + cleanPrinter + '" -n ' + copies + ' "' + filePath + '"'
-        : 'lp -n ' + copies + ' "' + filePath + '"';
+        ? 'lp -d "' + cleanPrinter + '" -n ' + copies + lpOrient + ' "' + filePath + '"'
+        : 'lp -n ' + copies + lpOrient + ' "' + filePath + '"';
       exec(lpCommand, () => resolve(true));
     }
   });

@@ -8,6 +8,7 @@ import {
   PaperSize,
   ColorMode,
   PrintSide,
+  PageOrientation,
   OrderStatus,
   PaymentStatus,
   PaymentProvider,
@@ -58,6 +59,10 @@ export class CreateOrderDto extends CalculatePriceDto {
   @IsString()
   @IsOptional()
   notes?: string;
+
+  @IsString()
+  @IsOptional()
+  orientation?: PageOrientation;
 }
 
 @Injectable()
@@ -186,6 +191,11 @@ export class OrdersService {
     const randomSuffix = Math.floor(1000 + Math.random() * 9000);
     const orderNumber = `PX-${dateStr}-${randomSuffix}`;
 
+    const resolvedOrientation: PageOrientation =
+      dto.orientation && Object.values(PageOrientation).includes(dto.orientation)
+        ? dto.orientation
+        : document.detectedOrientation || PageOrientation.PORTRAIT;
+
     return this.prisma.$transaction(async (tx) => {
       const order = await tx.order.create({
         data: {
@@ -214,7 +224,7 @@ export class OrdersService {
           pageRange: dto.pageRange || 'all',
           totalPages: priceCalc.pagesToPrint,
           totalSheets: priceCalc.totalSheets,
-          orientation: document.detectedOrientation,
+          orientation: resolvedOrientation,
           customNotes: dto.notes,
         },
       });
@@ -234,6 +244,7 @@ export class OrdersService {
           pageRange: dto.pageRange || 'all',
           totalPages: priceCalc.pagesToPrint,
           totalSheets: priceCalc.totalSheets,
+          orientation: resolvedOrientation,
         },
         upi: {
           upiId,

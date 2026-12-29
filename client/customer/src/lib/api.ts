@@ -89,6 +89,7 @@ export async function createOrder(data: {
   paperSize: string;
   colorMode: string;
   printSide: string;
+  orientation?: string;
   copies: number;
   pageRange?: string;
   notes?: string;

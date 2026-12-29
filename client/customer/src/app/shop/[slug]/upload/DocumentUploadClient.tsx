@@ -754,6 +754,7 @@ export default function DocumentUploadAndPrintFlowPage() {
     setHasOpenedUpi(false);
     setShowReturnedBanner(false);
     setPagesList([]);
+    setOrientation('AUTO');
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -778,6 +779,7 @@ export default function DocumentUploadAndPrintFlowPage() {
         paperSize: safePaperSize,
         colorMode: safeColorMode,
         printSide: safePrintSide,
+        orientation,
         copies,
         pageRange: pageRangeMode === 'ALL' ? 'all' : customRangeString || 'selected',
         notes: customNotes.trim() ? `${customNotes.trim()} | Paper: ${paperGsm}GSM` : `Paper: ${paperGsm}GSM`,
@@ -835,6 +837,12 @@ export default function DocumentUploadAndPrintFlowPage() {
   };
 
   const activePage = pagesList[activePageIndex];
+  const effectiveOrientation: 'PORTRAIT' | 'LANDSCAPE' =
+    orientation === 'AUTO'
+      ? processedDoc?.detectedOrientation === 'LANDSCAPE'
+        ? 'LANDSCAPE'
+        : 'PORTRAIT'
+      : orientation;
 
   const isImage = Boolean(
     file?.type?.startsWith('image/') ||
@@ -1258,13 +1266,13 @@ export default function DocumentUploadAndPrintFlowPage() {
                 {/* Document View Canvas Area */}
                 <div className="flex-1 my-4 flex items-center justify-center p-3 sm:p-4 bg-slate-100 rounded-2xl overflow-hidden relative min-h-[380px] max-h-[460px] border-2 border-slate-900 shadow-inner">
                   <div
-                    className={`bg-white rounded-xl shadow-neo-lg border-2 border-slate-900 transition-all flex flex-col justify-between relative overflow-hidden ${
+                    className={`bg-white rounded-xl shadow-neo-lg border-2 border-slate-900 transition-all duration-200 flex flex-col justify-between relative overflow-hidden ${
                       colorMode === 'BW' ? 'grayscale contrast-125' : ''
                     }`}
                     style={{
-                      width: orientation === 'LANDSCAPE' ? '92%' : '75%',
-                      maxWidth: orientation === 'LANDSCAPE' ? '460px' : '320px',
-                      height: orientation === 'LANDSCAPE' ? '280px' : '380px',
+                      width: effectiveOrientation === 'LANDSCAPE' ? '94%' : '75%',
+                      maxWidth: effectiveOrientation === 'LANDSCAPE' ? '460px' : '320px',
+                      height: effectiveOrientation === 'LANDSCAPE' ? '265px' : '380px',
                       transform: `scale(${zoomLevel / 100}) rotate(${activePage?.rotation || 0}deg)`,
                       transformOrigin: 'center center',
                     }}
@@ -1300,29 +1308,57 @@ export default function DocumentUploadAndPrintFlowPage() {
 
                     {/* Footer bar on sheet */}
                     <div className="px-3 py-1 bg-slate-100 border-t-2 border-slate-900 flex items-center justify-between text-[9px] text-slate-700 font-mono shrink-0">
-                      <span>{paperSize} • {colorMode === 'COLOR' ? 'Color' : 'B&W'} • {printSide === 'DOUBLE' ? 'Duplex' : 'Single'}</span>
+                      <span>{paperSize} • {effectiveOrientation === 'LANDSCAPE' ? 'Landscape' : 'Portrait'} • {colorMode === 'COLOR' ? 'Color' : 'B&W'} • {printSide === 'DOUBLE' ? 'Duplex' : 'Single'}</span>
                       <span className="text-slate-950 font-black">PRINTX Real Preview</span>
                     </div>
                   </div>
                 </div>
 
-                {/* Bottom Pager Controls */}
-                <div className="flex items-center justify-between pt-2">
+                {/* Bottom Pager & Quick Orientation Controls */}
+                <div className="flex items-center justify-between gap-2 pt-2 flex-wrap">
                   <button
                     disabled={activePageIndex === 0}
                     onClick={() => setActivePageIndex((p) => Math.max(0, p - 1))}
                     className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 border-2 border-slate-900 text-slate-950 text-xs font-black shadow-neo-sm disabled:opacity-40 transition-all cursor-pointer"
                   >
-                    ← Previous
+                    ← Prev
                   </button>
 
-                  <button
-                    onClick={() => handleRotatePage(activePageIndex)}
-                    className="px-3 py-1.5 rounded-xl bg-blue-100 hover:bg-blue-200 border-2 border-slate-900 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-neo-sm transition-all cursor-pointer"
-                  >
-                    <RotateCw className="w-3.5 h-3.5 stroke-[2.5]" />
-                    <span>Rotate 90°</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setOrientation('PORTRAIT')}
+                      className={`px-2.5 py-1.5 rounded-xl border-2 border-slate-900 text-[11px] font-black flex items-center gap-1.5 transition-all cursor-pointer shadow-neo-sm ${
+                        effectiveOrientation === 'PORTRAIT'
+                          ? 'bg-slate-950 text-white'
+                          : 'bg-white text-slate-950 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="w-2.5 h-3.5 rounded-[2px] border-2 border-current inline-block" />
+                      <span>Portrait</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setOrientation('LANDSCAPE')}
+                      className={`px-2.5 py-1.5 rounded-xl border-2 border-slate-900 text-[11px] font-black flex items-center gap-1.5 transition-all cursor-pointer shadow-neo-sm ${
+                        effectiveOrientation === 'LANDSCAPE'
+                          ? 'bg-slate-950 text-white'
+                          : 'bg-white text-slate-950 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="w-3.5 h-2.5 rounded-[2px] border-2 border-current inline-block" />
+                      <span>Landscape</span>
+                    </button>
+
+                    <button
+                      onClick={() => handleRotatePage(activePageIndex)}
+                      className="px-2.5 py-1.5 rounded-xl bg-blue-100 hover:bg-blue-200 border-2 border-slate-900 text-slate-950 text-[11px] font-black flex items-center gap-1 shadow-neo-sm transition-all cursor-pointer"
+                      title="Rotate 90°"
+                    >
+                      <RotateCw className="w-3.5 h-3.5 stroke-[2.5]" />
+                    </button>
+                  </div>
 
                   <button
                     disabled={activePageIndex >= pagesList.length - 1}
@@ -1414,11 +1450,55 @@ export default function DocumentUploadAndPrintFlowPage() {
                   </div>
                 </div>
 
-                {/* 2. Paper Dimensions & GSM Weight */}
+                {/* 2. Paper Dimensions, Orientation & GSM Weight */}
                 <div className="p-3.5 rounded-2xl bg-slate-50 border-2 border-slate-900 shadow-neo-sm space-y-3">
                   <div className="text-[11px] font-black text-slate-950 uppercase tracking-wider flex items-center gap-1.5">
                     <FileText className="w-3.5 h-3.5 text-slate-950 stroke-[2.2]" />
-                    <span>2. Paper Sizing & Weight</span>
+                    <span>2. Paper Size &amp; Orientation</span>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-black text-slate-900 mb-1.5">Page Orientation</label>
+                    <div className="grid grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setOrientation('PORTRAIT')}
+                        className={`p-2 rounded-xl border-2 text-center transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                          orientation === 'PORTRAIT'
+                            ? 'border-slate-900 bg-slate-950 text-white shadow-neo font-black'
+                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-100 shadow-neo-sm font-bold'
+                        }`}
+                      >
+                        <span className="w-3.5 h-5 rounded-[3px] border-2 border-current inline-block" />
+                        <span className="text-[11px] leading-none">Portrait</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setOrientation('LANDSCAPE')}
+                        className={`p-2 rounded-xl border-2 text-center transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                          orientation === 'LANDSCAPE'
+                            ? 'border-slate-900 bg-brand-600 text-white shadow-neo font-black'
+                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-100 shadow-neo-sm font-bold'
+                        }`}
+                      >
+                        <span className="w-5 h-3.5 rounded-[3px] border-2 border-current inline-block my-[3px]" />
+                        <span className="text-[11px] leading-none">Landscape</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setOrientation('AUTO')}
+                        className={`p-2 rounded-xl border-2 text-center transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                          orientation === 'AUTO'
+                            ? 'border-slate-900 bg-amber-300 text-slate-950 shadow-neo font-black'
+                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-100 shadow-neo-sm font-bold'
+                        }`}
+                      >
+                        <Maximize2 className="w-4 h-4 stroke-[2.2]" />
+                        <span className="text-[11px] leading-none">Auto</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5">
@@ -1688,6 +1768,12 @@ export default function DocumentUploadAndPrintFlowPage() {
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-slate-500 font-bold">Order Number:</span>
                       <span className="font-mono font-black text-slate-950">{order.orderNumber}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-500 font-bold">Print Format:</span>
+                      <span className="font-black text-slate-950">
+                        {paperSize} • {colorMode === 'COLOR' ? 'Full Color' : 'B&W'} • {effectiveOrientation === 'LANDSCAPE' ? 'Landscape' : 'Portrait'}
+                      </span>
                     </div>
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-slate-500 font-bold">Payment Status:</span>
