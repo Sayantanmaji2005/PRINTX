@@ -12,6 +12,7 @@ export async function downloadAgentZip(shop: { name: string; slug: string }) {
       heartbeatIntervalMs: 10000,
       autoPrint: true,
       preferredPrinter: '',
+      openUi: true,
     },
     null,
     2
@@ -23,13 +24,15 @@ color 0B
 cls
 cd /d "%~dp0"
 
-:loop
 echo ======================================================================
 echo             PRINTX AUTOMATED PRINTER CONNECTOR AGENT
 echo                  Shop: ${shop.name}
 echo                   Zero Setup - Auto Hardware Bridge
 echo ======================================================================
 echo.
+
+:: Clean up any duplicate stale agent processes (both Node.js and PowerShell)
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"(name = 'powershell.exe' and CommandLine like '%%agent.ps1%%') or (name = 'node.exe' and CommandLine like '%%agent.js%%')\\" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue" >nul 2>nul
 
 where node >nul 2>nul
 if %ERRORLEVEL% EQU 0 (
@@ -40,7 +43,8 @@ if %ERRORLEVEL% EQU 0 (
     )
 )
 
-echo [LAUNCH] Starting native Windows printer connector...
+:loop
+echo [LAUNCH] Starting native Windows printer hardware bridge...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0agent.ps1"
 
 :restart_prompt
@@ -59,8 +63,8 @@ $Host.UI.RawUI.WindowTitle = "PrintX Shop Printer Agent"
 
 Clear-Host
 Write-Host "================================================================" -ForegroundColor Cyan
-Write-Host "             PRINTX SHOP DESKTOP PRINTER AGENT                  " -ForegroundColor Cyan
-Write-Host "             Automated Hardware Spooler (Native)                " -ForegroundColor Cyan
+Write-Host "          PRINTX PRINTER STATION v2.0 (NATIVE)                  " -ForegroundColor Cyan
+Write-Host "          Automated Hardware Spooler - Virtual Blocked          " -ForegroundColor Cyan
 Write-Host "================================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -239,11 +243,11 @@ function Compress-PageNumbers([int[]]$nums) {
         if ($sorted[$i] -eq ($prev + 1)) {
             $prev = $sorted[$i]
         } else {
-            $parts += if ($start -eq $prev) { "" + $start } else { "" + $start + "-" + $prev }
+            $parts += if ($start -eq $prev) { "$start" } else { "$start-$prev" }
             $start = $sorted[$i]; $prev = $sorted[$i]
         }
     }
-    $parts += if ($start -eq $prev) { "" + $start } else { "" + $start + "-" + $prev }
+    $parts += if ($start -eq $prev) { "$start" } else { "$start-$prev" }
     return ($parts -join ",")
 }
 
@@ -268,7 +272,20 @@ function Request-ManualFlip([string]$message) {
     Write-Host $message -ForegroundColor White
     Write-Host "========================================================" -ForegroundColor Yellow
     if ([Environment]::UserInteractive) {
-        Read-Host "Flip pages & reload paper tray, then press ENTER to print Side 2" | Out-Null
+        try {
+            Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+            [System.Windows.Forms.MessageBox]::Show(
+                ($message + "\`r\`n\`r\`nFlip the printed pages, place them back in the paper tray, then click OK to print Side 2."),
+                "PrintX Both-Side Print - Flip Paper",
+                [System.Windows.Forms.MessageBoxButtons]::OK,
+                [System.Windows.Forms.MessageBoxIcon]::Information,
+                [System.Windows.Forms.MessageBoxDefaultButton]::Button1,
+                [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly
+            ) | Out-Null
+            return
+        } catch {
+            Read-Host "Flip pages & reload paper tray, then press ENTER to print Side 2" | Out-Null
+        }
     } else {
         Start-Sleep -Seconds 20
     }
@@ -374,14 +391,14 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
                 $script:imgPagesRemaining = $pageEmitCount
 
                 $printDoc.add_QueryPageSettings({
-                    param($sender, $e)
+                    param($src, $e)
                     $e.PageSettings.Landscape = $script:wantLandscape
                     $e.PageSettings.Color = $script:wantColorPrint
                     $e.PageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
                 })
 
                 $printDoc.add_PrintPage({
-                    param($sender, $e)
+                    param($src, $e)
                     if ($script:printTargetImage) {
                         $bounds = $e.MarginBounds
                         if ($script:wantLandscape -and $bounds.Height -gt $bounds.Width -and $script:printTargetImage.Width -gt $script:printTargetImage.Height) {
@@ -412,10 +429,10 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
                 if ($isManualDuplex) {
                     $frontCopies = [int][Math]::Ceiling($copies / 2.0)
                     $backCopies = [int][Math]::Floor($copies / 2.0)
-                    Write-Host ('[DUPLEX] Manual-duplex printer (' + $printerName + '). Printing ' + $frontCopies + ' front page(s) first...') -ForegroundColor Yellow
+                    Write-Host ("[DUPLEX] Manual-duplex printer detected ($printerName). Printing $frontCopies front copy(s) first...") -ForegroundColor Yellow
                     & $runImagePrint $frontCopies 1 ([System.Drawing.Printing.Duplex]::Simplex)
                     if ($backCopies -gt 0) {
-                        Request-ManualFlip ('Side 1 printed (' + $frontCopies + ' page(s)). Flip sheet(s) & reload tray to print Side 2 (' + $backCopies + ' page(s)).')
+                        Request-ManualFlip ("Side 1 printed ($frontCopies page(s)). Flip sheet(s) & reload tray to print Side 2 ($backCopies page(s)).")
                         & $runImagePrint $backCopies 1 ([System.Drawing.Printing.Duplex]::Simplex)
                     }
                 } else {
@@ -435,17 +452,17 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
         } catch {
             Write-Host ("[NOTICE] Image print fallback: " + $_.Exception.Message) -ForegroundColor DarkYellow
             try {
-                $paintArgs = '/pt "' + $cleanPath + '" "' + $printerName + '"'
-                Start-Process -FilePath "mspaint.exe" -ArgumentList $paintArgs -Wait -WindowStyle Hidden
+                Start-Process -FilePath "mspaint.exe" -ArgumentList "/pt \`"$cleanPath\`" \`"$printerName\`"" -Wait -WindowStyle Hidden
                 Write-Host "   [SUCCESS] Image printed via system Paint engine." -ForegroundColor Green
                 return
             } catch {
                 Write-Host ("[ERROR] Image spool error: " + $_.Exception.Message) -ForegroundColor Red
+                return
             }
         }
     }
 
-    # B. If PDF and SumatraPDF exists, use silent high-speed engine
+    # B. If PDF and SumatraPDF exists locally, use silent high-speed engine
     if (Test-Path $sumatraExe) {
         try {
             $effectivePdfOrient = if ($rawOrient -eq "AUTO") { $detectedOrient } else { $rawOrient }
@@ -462,29 +479,25 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
                     }
                     $frontRange = Compress-PageNumbers $frontPages
                     $backRange = Compress-PageNumbers $backPages
-                    Write-Host ('[DUPLEX] Manual-duplex printer (' + $printerName + ') Pass 1: Side 1 pages [' + $frontRange + ']') -ForegroundColor Yellow
+                    Write-Host ("[DUPLEX] Manual-duplex printer ($printerName) Pass 1: Side 1 pages [$frontRange]") -ForegroundColor Yellow
                     $frontSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + "," + $frontRange
-                    $frontArgs = '-print-to "' + $printerName + '" -print-settings "' + $frontSettings + '" -silent "' + $cleanPath + '"'
-                    Start-Process -FilePath $sumatraExe -ArgumentList $frontArgs -Wait -WindowStyle Hidden
+                    Start-Process -FilePath $sumatraExe -ArgumentList "-print-to \`"$printerName\`" -print-settings \`"$frontSettings\`" -silent \`"$cleanPath\`"" -Wait -WindowStyle Hidden
                     if ($backRange) {
-                        Request-ManualFlip ('Side 1 printed (Pages: ' + $frontRange + '). Flip printed stack & put back in tray for Side 2 (Pages: ' + $backRange + ').')
-                        Write-Host ('[DUPLEX] Manual-duplex Pass 2: Side 2 pages [' + $backRange + ']') -ForegroundColor Yellow
+                        Request-ManualFlip ("Side 1 printed (Pages: $frontRange). Flip printed stack & put back in tray for Side 2 (Pages: $backRange).")
+                        Write-Host ("[DUPLEX] Manual-duplex Pass 2: Side 2 pages [$backRange]") -ForegroundColor Yellow
                         $backSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + "," + $backRange
-                        $backArgs = '-print-to "' + $printerName + '" -print-settings "' + $backSettings + '" -silent "' + $cleanPath + '"'
-                        Start-Process -FilePath $sumatraExe -ArgumentList $backArgs -Wait -WindowStyle Hidden
+                        Start-Process -FilePath $sumatraExe -ArgumentList "-print-to \`"$printerName\`" -print-settings \`"$backSettings\`" -silent \`"$cleanPath\`"" -Wait -WindowStyle Hidden
                     }
                     Write-Host "   [SUCCESS] PDF both-side manual duplex print completed." -ForegroundColor Green
                     return
                 } elseif ($totalPages -eq 0 -and (-not $hasSpecificPages)) {
-                    Write-Host ('[DUPLEX] Manual-duplex printer (' + $printerName + ') Pass 1: Odd pages') -ForegroundColor Yellow
+                    Write-Host ("[DUPLEX] Manual-duplex printer ($printerName) Pass 1: Odd pages") -ForegroundColor Yellow
                     $frontSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + ",odd"
-                    $frontArgs = '-print-to "' + $printerName + '" -print-settings "' + $frontSettings + '" -silent "' + $cleanPath + '"'
-                    Start-Process -FilePath $sumatraExe -ArgumentList $frontArgs -Wait -WindowStyle Hidden
+                    Start-Process -FilePath $sumatraExe -ArgumentList "-print-to \`"$printerName\`" -print-settings \`"$frontSettings\`" -silent \`"$cleanPath\`"" -Wait -WindowStyle Hidden
                     Request-ManualFlip "Odd pages printed. Flip printed stack & reload tray for Even pages."
-                    Write-Host '[DUPLEX] Manual-duplex Pass 2: Even pages' -ForegroundColor Yellow
+                    Write-Host ("[DUPLEX] Manual-duplex Pass 2: Even pages") -ForegroundColor Yellow
                     $backSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + ",even"
-                    $backArgs = '-print-to "' + $printerName + '" -print-settings "' + $backSettings + '" -silent "' + $cleanPath + '"'
-                    Start-Process -FilePath $sumatraExe -ArgumentList $backArgs -Wait -WindowStyle Hidden
+                    Start-Process -FilePath $sumatraExe -ArgumentList "-print-to \`"$printerName\`" -print-settings \`"$backSettings\`" -silent \`"$cleanPath\`"" -Wait -WindowStyle Hidden
                     Write-Host "   [SUCCESS] PDF both-side manual duplex print completed." -ForegroundColor Green
                     return
                 }
@@ -498,8 +511,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
             $settings = "copies=" + $copies + "," + $colorSetting + "," + $duplexSetting + "," + $scaleMode + $orientArg
             if ($hasSpecificPages) { $settings += "," + $rawPageRange.ToLower() }
 
-            $argList = '-print-to "' + $printerName + '" -print-settings "' + $settings + '" -silent "' + $cleanPath + '"'
-            Start-Process -FilePath $sumatraExe -ArgumentList $argList -Wait -WindowStyle Hidden
+            Start-Process -FilePath $sumatraExe -ArgumentList "-print-to \`"$printerName\`" -print-settings \`"$settings\`" -silent \`"$cleanPath\`"" -Wait -WindowStyle Hidden
             Write-Host "   [SUCCESS] PDF print spooled successfully via engine." -ForegroundColor Green
             return
         } catch {
@@ -509,8 +521,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
 
     # C. Standard Windows Shell PrintTo fallback
     try {
-        $cleanPrinter = '"' + $printerName + '"'
-        Start-Process -FilePath $cleanPath -Verb PrintTo -ArgumentList $cleanPrinter -PassThru -WindowStyle Hidden | Out-Null
+        Start-Process -FilePath $cleanPath -Verb PrintTo -ArgumentList "\`"$printerName\`"" -PassThru -WindowStyle Hidden | Out-Null
         Write-Host "   [SUCCESS] Document sent to Windows print spooler." -ForegroundColor Green
     } catch {
         Write-Host ("[ERROR] Failed to spool print: " + $_.Exception.Message) -ForegroundColor Red
@@ -590,28 +601,31 @@ while ($true) {
 `;
 
   const agentJs = `/**
- * PrintX Shop Desktop Agent
- * Automated Hardware Printer Bridge & Spooler for Xerox Stations
+ * PrintX Printer Station v2.0
+ * Desktop Hardware Spooler + Local Control Panel App
  */
 
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const https = require('https');
-const { exec } = require('child_process');
+const { exec, spawn } = require('child_process');
 const os = require('os');
 const readline = require('readline');
 
-// Load Configuration
+const AGENT_VERSION = '2.0.0';
 const configPath = path.join(__dirname, 'config.json');
+
 let config = {
-  serverUrl: 'https://printx-cib8.onrender.com',
+  serverUrl: process.env.SERVER_URL || 'https://printx-cib8.onrender.com',
   shopSlug: '${shop.slug}',
   agentName: '${shop.name} Counter PC',
   pollIntervalMs: 3000,
   heartbeatIntervalMs: 10000,
   autoPrint: true,
   preferredPrinter: '',
+  manualDuplex: undefined,
+  openUi: true,
 };
 
 if (fs.existsSync(configPath)) {
@@ -623,6 +637,24 @@ if (fs.existsSync(configPath)) {
   }
 }
 
+function saveConfig() {
+  try {
+    const toWrite = {
+      serverUrl: config.serverUrl,
+      shopSlug: config.shopSlug,
+      agentName: config.agentName,
+      pollIntervalMs: config.pollIntervalMs,
+      heartbeatIntervalMs: config.heartbeatIntervalMs,
+      autoPrint: config.autoPrint,
+      preferredPrinter: config.preferredPrinter || '',
+      ...(config.manualDuplex !== undefined ? { manualDuplex: Boolean(config.manualDuplex) } : {}),
+    };
+    fs.writeFileSync(configPath, JSON.stringify(toWrite, null, 2), 'utf8');
+  } catch (err) {
+    addLog('warn', 'Could not save config.json: ' + err.message);
+  }
+}
+
 const TEMP_DIR = path.join(__dirname, 'temp_jobs');
 if (!fs.existsSync(TEMP_DIR)) {
   fs.mkdirSync(TEMP_DIR, { recursive: true });
@@ -631,10 +663,44 @@ if (!fs.existsSync(TEMP_DIR)) {
 let activePrinters = [];
 let defaultPrinterName = '';
 const processingJobs = new Set();
+const jobHistory = [];
+const activityLogs = [];
+let serverConnected = false;
+let lastHeartbeatAt = null;
+let uiPort = 4321;
+let pendingFlipState = null;
+
+function addLog(level, message) {
+  const time = new Date().toLocaleTimeString();
+  const entry = { time, level, message: String(message) };
+  activityLogs.unshift(entry);
+  if (activityLogs.length > 80) activityLogs.pop();
+
+  if (level === 'error') console.error(\`[\${time}] ERROR: \${message}\`);
+  else if (level === 'warn') console.warn(\`[\${time}] WARN: \${message}\`);
+  else console.log(\`[\${time}] \${message}\`);
+}
+
+function upsertJobRecord(record) {
+  const idx = jobHistory.findIndex((j) => j.orderNumber === record.orderNumber);
+  if (idx >= 0) {
+    jobHistory[idx] = { ...jobHistory[idx], ...record, updatedAt: new Date().toISOString() };
+  } else {
+    jobHistory.unshift({ ...record, updatedAt: new Date().toISOString() });
+    if (jobHistory.length > 30) jobHistory.pop();
+  }
+}
 
 function isVirtualPrinter(name) {
   if (!name) return false;
   return /microsoft\\s+print\\s+to\\s+pdf|microsoft\\s+xps|onenote|send\\s+to\\s+onenote|^fax$|adobe\\s+pdf|foxit.*pdf|cutepdf|bullzip|pdfcreator|nitro.*pdf|anydesk/i.test(name);
+}
+
+function isManualDuplexPrinter(printerName) {
+  if (config.manualDuplex === true) return true;
+  if (config.manualDuplex === false) return false;
+  const name = (printerName || '').toLowerCase();
+  return /(canon\\s*(g[1-4]\\d{3}|pixma\\s*g|e[45]\\d{2}|mg2\\d{3}|ip\\d{4})|hp\\s*(deskjet\\s*[12]|ink\\s*tank\\s*[34])|epson\\s*(l[1-5]\\d{2}|ecotank\\s*l[1-3]))/i.test(name);
 }
 
 function selectBestPhysicalPrinter(printers, preferredName) {
@@ -657,7 +723,7 @@ function selectBestPhysicalPrinter(printers, preferredName) {
 function detectPrinters() {
   return new Promise((resolve) => {
     if (process.platform === 'win32') {
-      const psLines = [
+      const psScript = [
         'Add-Type -AssemblyName System.Drawing;',
         '$res = @();',
         'try {',
@@ -671,30 +737,25 @@ function detectPrinters() {
         '    $res += [pscustomobject]@{ Name=$n; DriverName="Windows Driver"; Default=($n -eq $defName); WorkOffline=$false };',
         '  }',
         '}',
-        '$res | ConvertTo-Json -Compress'
+        '$res | ConvertTo-Json -Compress',
       ].join(' ');
-      const encoded = Buffer.from(psLines, 'utf16le').toString('base64');
-      exec('powershell -NoProfile -EncodedCommand ' + encoded, { windowsHide: true }, (err, stdout) => {
+      const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+      exec(\`powershell -NoProfile -EncodedCommand \${encoded}\`, { windowsHide: true }, (err, stdout) => {
         if (err || !stdout.trim()) {
-          const fallback = [
-            { name: 'Default Local Printer', driverName: 'Generic / Text Only', isDefault: true, isOnline: true }
-          ];
-          activePrinters = fallback;
-          defaultPrinterName = selectBestPhysicalPrinter(fallback, config.preferredPrinter);
-          return resolve(fallback);
+          activePrinters = [];
+          defaultPrinterName = '';
+          return resolve([]);
         }
-
         try {
           let parsed = JSON.parse(stdout);
           if (!Array.isArray(parsed)) parsed = [parsed];
-
           activePrinters = parsed.map((p) => ({
             name: p.Name,
             driverName: p.DriverName || 'Standard Driver',
             isDefault: Boolean(p.Default),
             isOnline: !p.WorkOffline,
+            isVirtual: isVirtualPrinter(p.Name),
           }));
-
           defaultPrinterName = selectBestPhysicalPrinter(activePrinters, config.preferredPrinter);
           resolve(activePrinters);
         } catch (e) {
@@ -702,10 +763,8 @@ function detectPrinters() {
         }
       });
     } else {
-      exec('lpstat -p -d', (err, stdout) => {
-        const fallback = [
-          { name: 'System Default Printer', driverName: 'CUPS Driver', isDefault: true, isOnline: true }
-        ];
+      exec('lpstat -p -d', () => {
+        const fallback = [{ name: 'System Default Printer', driverName: 'CUPS Driver', isDefault: true, isOnline: true, isVirtual: false }];
         activePrinters = fallback;
         defaultPrinterName = fallback[0].name;
         resolve(fallback);
@@ -714,23 +773,29 @@ function detectPrinters() {
   });
 }
 
+function getLocalIpAddress() {
+  const interfaces = os.networkInterfaces();
+  for (const name of Object.keys(interfaces)) {
+    for (const iface of interfaces[name]) {
+      if (iface.family === 'IPv4' && !iface.internal) return iface.address;
+    }
+  }
+  return '127.0.0.1';
+}
+
 function apiRequest(endpoint, method = 'GET', data = null) {
   return new Promise((resolve, reject) => {
     const url = new URL(endpoint, config.serverUrl);
     const isHttps = url.protocol === 'https:';
     const client = isHttps ? https : http;
-
     const options = {
       hostname: url.hostname,
       port: url.port || (isHttps ? 443 : 80),
       path: url.pathname + url.search,
-      method: method,
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      timeout: 10000,
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      timeout: 12000,
     };
-
     const req = client.request(options, (res) => {
       let body = '';
       res.on('data', (chunk) => (body += chunk));
@@ -743,16 +808,12 @@ function apiRequest(endpoint, method = 'GET', data = null) {
         }
       });
     });
-
     req.on('error', (err) => reject(err));
     req.on('timeout', () => {
       req.destroy();
       reject(new Error('Request timed out'));
     });
-
-    if (data) {
-      req.write(JSON.stringify(data));
-    }
+    if (data) req.write(JSON.stringify(data));
     req.end();
   });
 }
@@ -760,120 +821,99 @@ function apiRequest(endpoint, method = 'GET', data = null) {
 async function sendHeartbeat() {
   try {
     await detectPrinters();
-    const payload = {
+    await apiRequest('/api/agent/heartbeat', 'POST', {
       shopSlug: config.shopSlug,
       agentName: config.agentName,
       hostname: os.hostname(),
       ipAddress: getLocalIpAddress(),
-      version: '1.0.0',
+      version: AGENT_VERSION,
       printers: activePrinters,
-    };
-
-    await apiRequest('/api/agent/heartbeat', 'POST', payload);
+    });
+    serverConnected = true;
+    lastHeartbeatAt = new Date().toISOString();
   } catch (err) {
-    // Network retry
+    serverConnected = false;
   }
-}
-
-function getLocalIpAddress() {
-  const interfaces = os.networkInterfaces();
-  for (const name of Object.keys(interfaces)) {
-    for (const iface of interfaces[name]) {
-      if (iface.family === 'IPv4' && !iface.internal) {
-        return iface.address;
-      }
-    }
-  }
-  return '127.0.0.1';
 }
 
 function downloadFile(fileUrl, destinationPath) {
   return new Promise((resolve, reject) => {
     const url = new URL(fileUrl, config.serverUrl);
-    const isHttps = url.protocol === 'https:';
-    const client = isHttps ? https : http;
-
+    const client = url.protocol === 'https:' ? https : http;
     const file = fs.createWriteStream(destinationPath);
-    client.get(url.toString(), (res) => {
-      if (res.statusCode !== 200) {
-        return reject(new Error('HTTP status ' + res.statusCode));
-      }
-      res.pipe(file);
-      file.on('finish', () => {
-        file.close(resolve);
+    client
+      .get(url.toString(), (res) => {
+        if (res.statusCode !== 200) {
+          return reject(new Error(\`Failed to download file, HTTP \${res.statusCode}\`));
+        }
+        res.pipe(file);
+        file.on('finish', () => file.close(resolve));
+      })
+      .on('error', (err) => {
+        fs.unlink(destinationPath, () => {});
+        reject(err);
       });
-    }).on('error', (err) => {
-      fs.unlink(destinationPath, () => {});
-      reject(err);
-    });
   });
 }
 
-function execAsync(cmd, options = {}) {
-  return new Promise((resolve) => {
-    exec(cmd, { windowsHide: true, ...options }, (err, stdout, stderr) => {
-      resolve({ err, stdout: stdout || '', stderr: stderr || '' });
-    });
-  });
+function resolveSumatraPath() {
+  const candidates = [
+    path.join(__dirname, 'SumatraPDF.exe'),
+    path.join(process.env.ProgramFiles || 'C:\\\\Program Files', 'SumatraPDF', 'SumatraPDF.exe'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\\\Program Files (x86)', 'SumatraPDF', 'SumatraPDF.exe'),
+    path.join(process.env.LOCALAPPDATA || '', 'SumatraPDF', 'SumatraPDF.exe'),
+  ];
+  return candidates.find((p) => p && fs.existsSync(p)) || '';
 }
 
 function expandPageRange(rawRange, totalPages) {
   const total = Math.max(0, parseInt(totalPages, 10) || 0);
-  const clean = (rawRange || 'all').toString().replace(/\\s+/g, '').toLowerCase();
   if (total <= 0) return [];
-  if (!clean || clean === 'all') {
-    return Array.from({ length: total }, (_, i) => i + 1);
-  }
-  if (clean === 'odd') {
-    return Array.from({ length: total }, (_, i) => i + 1).filter((p) => p % 2 === 1);
-  }
-  if (clean === 'even') {
-    return Array.from({ length: total }, (_, i) => i + 1).filter((p) => p % 2 === 0);
-  }
+  const clean = (rawRange || 'all').toString().replace(/\\s+/g, '').toLowerCase();
+  if (!clean || clean === 'all') return Array.from({ length: total }, (_, i) => i + 1);
+  if (clean === 'odd') return Array.from({ length: total }, (_, i) => i + 1).filter((n) => n % 2 === 1);
+  if (clean === 'even') return Array.from({ length: total }, (_, i) => i + 1).filter((n) => n % 2 === 0);
   const set = new Set();
   for (const part of clean.split(',')) {
-    const rangeMatch = part.match(/^(\\d+)-(\\d+)$/);
-    if (rangeMatch) {
-      const a = parseInt(rangeMatch[1], 10);
-      const b = parseInt(rangeMatch[2], 10);
+    if (!part) continue;
+    const m = part.match(/^(\\d+)-(\\d+)$/);
+    if (m) {
+      const a = parseInt(m[1], 10);
+      const b = parseInt(m[2], 10);
       const lo = Math.max(1, Math.min(a, b));
       const hi = Math.min(total, Math.max(a, b));
-      for (let p = lo; p <= hi; p++) set.add(p);
+      for (let i = lo; i <= hi; i++) set.add(i);
     } else if (/^\\d+$/.test(part)) {
-      const n = parseInt(part, 10);
-      if (n >= 1 && n <= total) set.add(n);
+      const num = parseInt(part, 10);
+      if (num >= 1 && num <= total) set.add(num);
     }
   }
-  return Array.from(set).sort((a, b) => a - b);
+  const arr = Array.from(set).sort((a, b) => a - b);
+  return arr.length > 0 ? arr : Array.from({ length: total }, (_, i) => i + 1);
 }
 
 function compressPageNumbers(nums) {
-  if (!Array.isArray(nums) || nums.length === 0) return '';
+  if (!nums || nums.length === 0) return '';
   const sorted = Array.from(new Set(nums)).sort((a, b) => a - b);
   const parts = [];
   let start = sorted[0];
-  let prev = sorted[0];
+  let end = sorted[0];
   for (let i = 1; i < sorted.length; i++) {
-    if (sorted[i] === prev + 1) {
-      prev = sorted[i];
+    if (sorted[i] === end + 1) {
+      end = sorted[i];
     } else {
-      parts.push(start === prev ? String(start) : start + '-' + prev);
+      parts.push(start === end ? \`\${start}\` : \`\${start}-\${end}\`);
       start = sorted[i];
-      prev = sorted[i];
+      end = sorted[i];
     }
   }
-  parts.push(start === prev ? String(start) : start + '-' + prev);
+  parts.push(start === end ? \`\${start}\` : \`\${start}-\${end}\`);
   return parts.join(',');
 }
 
-function isManualDuplexPrinter(printerName) {
-  if (!printerName) return false;
-  return /(canon\\s*(g[1-4]\\d{3}|pixma\\s*g|e[45]\\d{2}|mg2\\d{3}|ip\\d{4})|hp\\s*(deskjet\\s*[12]|ink\\s*tank\\s*[34])|epson\\s*(l[1-5]\\d{2}|ecotank\\s*l[1-3]))/i.test(printerName);
-}
-
 function getPdfPageCountSafe(pdfPath, printConfig = {}) {
-  const cfgPages = parseInt(printConfig.totalPages || printConfig.pageCount, 10);
-  if (cfgPages > 0) return cfgPages;
+  const cfg = parseInt(printConfig.totalPages || printConfig.pageCount, 10);
+  if (cfg > 0) return cfg;
   try {
     const text = fs.readFileSync(pdfPath).toString('latin1');
     const pageMatches = text.match(/\\/Type\\s*\\/Page(?![sS])\\b/g);
@@ -890,28 +930,69 @@ function getPdfPageCountSafe(pdfPath, printConfig = {}) {
   }
 }
 
-function promptManualFlip(message) {
-  try {
-    process.stdout.write('\\x07');
-  } catch (e) {}
-  console.log('\\n================ MANUAL BOTH-SIDE PRINT ================');
-  console.log(message);
-  console.log('========================================================');
+function promptManualFlip(orderNumber, message) {
   return new Promise((resolve) => {
-    if (!process.stdin.isTTY) {
-      setTimeout(resolve, 20000);
-      return;
-    }
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question('Flip pages & reload paper tray, then press ENTER for Side 2: ', () => {
-      rl.close();
+    try {
+      process.stdout.write('\\u0007');
+    } catch (e) {}
+
+    let resolved = false;
+    let rl = null;
+    const finish = () => {
+      if (resolved) return;
+      resolved = true;
+      pendingFlipState = null;
+      if (rl) {
+        try {
+          rl.close();
+        } catch (e) {}
+      }
       resolve();
+    };
+
+    pendingFlipState = {
+      orderNumber: orderNumber || 'MANUAL',
+      message,
+      startedAt: new Date().toISOString(),
+      resolve: finish,
+    };
+
+    addLog('warn', \`[BOTH-SIDE PAUSE] \${message} — Flip paper stack & click "Print Side 2" (or press ENTER)\`);
+
+    if (process.stdin.isTTY) {
+      console.log('\\n==============================================================');
+      console.log('MANUAL BOTH-SIDE PRINT PAUSE: ' + message);
+      console.log('Flip the printed sheets, reload paper tray, then press [ENTER]');
+      console.log('(or click "Print Side 2 Now" inside the PrintX Desktop Window)');
+      console.log('==============================================================');
+      rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      rl.question('>>> Press [ENTER] when ready for Side 2: ', finish);
+    }
+  });
+}
+
+function execAsync(cmd, options = {}) {
+  return new Promise((resolve) => {
+    exec(cmd, { windowsHide: true, timeout: 60000, ...options }, (err) => {
+      resolve(err || null);
     });
   });
 }
 
-async function sendToPrinter(filePath, printerName, printConfig = {}) {
-  const copies = parseInt(printConfig.copies) || 1;
+function resolveHardwarePrinter(printerName) {
+  let cleanPrinter = (printerName || defaultPrinterName || '').trim();
+  if (process.platform === 'win32' && (!cleanPrinter || isVirtualPrinter(cleanPrinter))) {
+    const fallbackPhys = selectBestPhysicalPrinter(activePrinters, config.preferredPrinter);
+    if (!fallbackPhys || isVirtualPrinter(fallbackPhys)) {
+      throw new Error(\`No physical printer found (refusing virtual printer "\${cleanPrinter || 'Windows Default'}")\`);
+    }
+    cleanPrinter = fallbackPhys;
+  }
+  return cleanPrinter;
+}
+
+async function sendToPrinter(filePath, printerName, printConfig = {}, orderNumber = '') {
+  const copies = parseInt(printConfig.copies, 10) || 1;
   const isColor = (printConfig.colorMode || '').toUpperCase() === 'COLOR';
   const isDuplex = (printConfig.printSide || '').toUpperCase() === 'DOUBLE';
   const rawOrient = (printConfig.orientation || 'AUTO').toUpperCase();
@@ -920,76 +1001,87 @@ async function sendToPrinter(filePath, printerName, printConfig = {}) {
   const scaleMode = notesStr.includes('ActualSize') ? 'noscale' : notesStr.includes('ShrinkFit') ? 'shrink' : 'fit';
   const rawPageRange = (printConfig.pageRange || 'all').toString().replace(/\\s+/g, '');
   const hasSpecificPages = rawPageRange && rawPageRange.toLowerCase() !== 'all' && /^([0-9,\\-]+|odd|even)$/i.test(rawPageRange);
-  let cleanPrinter = (printerName || '').trim();
-  if (process.platform === 'win32' && (!cleanPrinter || isVirtualPrinter(cleanPrinter))) {
-    const fallbackPhys = selectBestPhysicalPrinter(activePrinters, config.preferredPrinter);
-    if (!fallbackPhys || isVirtualPrinter(fallbackPhys)) {
-      throw new Error('No physical hardware printer detected (refusing virtual printer "' + (cleanPrinter || 'Windows Default') + '")');
-    }
-    cleanPrinter = fallbackPhys;
-  }
+  const cleanPrinter = resolveHardwarePrinter(printerName);
   const ext = path.extname(filePath).toLowerCase();
   const isImage = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp'].includes(ext);
+  const manualDuplex = isDuplex && isManualDuplexPrinter(cleanPrinter);
 
-  console.log('[PRINT] Spooling: "' + (cleanPrinter || 'DEFAULT') + '" (Copies: ' + copies + ', Mode: ' + (isColor ? 'COLOR' : 'BW') + ', Duplex: ' + (isDuplex ? 'DOUBLE' : 'SINGLE') + ', Orientation: ' + rawOrient + ', Scale: ' + scaleMode + ', Pages: ' + (hasSpecificPages ? rawPageRange : 'ALL') + ')');
+  addLog('info', \`Spooling "\${path.basename(filePath)}" -> "\${cleanPrinter}" (\${copies} copies, \${isColor ? 'COLOR' : 'B&W'}, \${isDuplex ? (manualDuplex ? 'BOTH-SIDE MANUAL' : 'BOTH-SIDE AUTO') : 'SINGLE-SIDE'}, \${rawOrient})\`);
 
   if (process.platform === 'win32') {
     const absolutePath = path.resolve(filePath);
     const safePath = absolutePath.replace(/'/g, "''");
     const safePrinter = cleanPrinter.replace(/'/g, "''");
-    const manualDuplex = isManualDuplexPrinter(cleanPrinter);
 
     if (isImage) {
-      const runImagePass = async (pageEmitCount, driverCopies, duplexEnum) => {
-        const landscapeRule = rawOrient === 'LANDSCAPE'
-          ? '$script:wantLandscape = $true;'
-          : rawOrient === 'PORTRAIT'
-          ? '$script:wantLandscape = $false;'
-          : '$script:wantLandscape = ($script:img.Width -gt $script:img.Height);';
-        const psScript = [
-          'Add-Type -AssemblyName System.Drawing;',
-          '$doc = New-Object System.Drawing.Printing.PrintDocument;',
-          'if (' + JSON.stringify(safePrinter) + ' -ne "") { $doc.PrinterSettings.PrinterName = ' + JSON.stringify(safePrinter) + '; }',
-          '$doc.PrinterSettings.Copies = ' + driverCopies + ';',
-          '$doc.PrinterSettings.Duplex = [System.Drawing.Printing.Duplex]::' + duplexEnum + ';',
-          '$doc.DefaultPageSettings.Color = ' + (isColor ? '$true' : '$false') + ';',
-          '$doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12);',
-          '$doc.PrinterSettings.DefaultPageSettings.Color = ' + (isColor ? '$true' : '$false') + ';',
-          '$doc.PrinterSettings.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12);',
-          '$script:img = [System.Drawing.Image]::FromFile(' + JSON.stringify(safePath) + ');',
-          'try { $op = $script:img.PropertyItems | Where-Object { $_.Id -eq 0x0112 } | Select-Object -First 1; if ($op -and $op.Value.Length -ge 2) { $ov = [BitConverter]::ToUInt16($op.Value, 0); if ($ov -eq 6) { $script:img.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone); } elseif ($ov -eq 3) { $script:img.RotateFlip([System.Drawing.RotateFlipType]::Rotate180FlipNone); } elseif ($ov -eq 8) { $script:img.RotateFlip([System.Drawing.RotateFlipType]::Rotate270FlipNone); } } } catch {}',
-          landscapeRule,
-          '$doc.DefaultPageSettings.Landscape = $script:wantLandscape;',
-          '$doc.PrinterSettings.DefaultPageSettings.Landscape = $script:wantLandscape;',
-          '$script:pagesRemaining = ' + pageEmitCount + ';',
-          '$doc.add_QueryPageSettings({ param($s, $e); $e.PageSettings.Landscape = $script:wantLandscape; $e.PageSettings.Color = ' + (isColor ? '$true' : '$false') + '; $e.PageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12); });',
-          '$doc.add_PrintPage({',
-          '  param($s, $e);',
-          '  if ($script:img) {',
-          '    $b = $e.MarginBounds;',
-          '    if ($script:wantLandscape -and $b.Height -gt $b.Width -and $script:img.Width -gt $script:img.Height) { $script:img.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone); }',
-          '    elseif (-not $script:wantLandscape -and $b.Width -gt $b.Height -and $script:img.Height -gt $script:img.Width) { $script:img.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone); }',
-          '    $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic;',
-          '    $e.Graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality;',
-          '    $scale = [Math]::Min($b.Width / $script:img.Width, $b.Height / $script:img.Height);',
-          '    $w = [int]($script:img.Width * $scale);',
-          '    $h = [int]($script:img.Height * $scale);',
-          '    $x = $b.X + [int](($b.Width - $w) / 2);',
-          '    $y = $b.Y + [int](($b.Height - $h) / 2);',
-          '    $e.Graphics.DrawImage($script:img, $x, $y, $w, $h);',
-          '  }',
-          '  $script:pagesRemaining--;',
-          '  $e.HasMorePages = ($script:pagesRemaining -gt 0);',
-          '});',
-          '$doc.Print();',
-          '$doc.Dispose();',
-          'if ($script:img) { $script:img.Dispose(); $script:img = $null; }'
-        ].join('\\n');
+      const printImagePass = async (pageEmitCount, driverCopies, duplexEnum) => {
+        const landscapeRule =
+          rawOrient === 'LANDSCAPE'
+            ? '$script:wantLandscape = $true;'
+            : rawOrient === 'PORTRAIT'
+            ? '$script:wantLandscape = $false;'
+            : '$script:wantLandscape = ($script:img.Width -gt $script:img.Height);';
 
+        const psScript = \`
+Add-Type -AssemblyName System.Drawing;
+$doc = New-Object System.Drawing.Printing.PrintDocument;
+if ('\${safePrinter}' -ne '') { $doc.PrinterSettings.PrinterName = '\${safePrinter}'; }
+$doc.PrinterSettings.Copies = \${driverCopies};
+$doc.PrinterSettings.Duplex = [System.Drawing.Printing.Duplex]::\${duplexEnum};
+$doc.DefaultPageSettings.Color = \${isColor ? '$true' : '$false'};
+$doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12);
+$doc.PrinterSettings.DefaultPageSettings.Color = \${isColor ? '$true' : '$false'};
+$doc.PrinterSettings.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12);
+$script:img = [System.Drawing.Image]::FromFile('\${safePath}');
+try {
+  $op = $script:img.PropertyItems | Where-Object { $_.Id -eq 0x0112 } | Select-Object -First 1;
+  if ($op -and $op.Value.Length -ge 2) {
+    $ov = [BitConverter]::ToUInt16($op.Value, 0);
+    if ($ov -eq 6) { $script:img.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone); }
+    elseif ($ov -eq 3) { $script:img.RotateFlip([System.Drawing.RotateFlipType]::Rotate180FlipNone); }
+    elseif ($ov -eq 8) { $script:img.RotateFlip([System.Drawing.RotateFlipType]::Rotate270FlipNone); }
+  }
+} catch {}
+\${landscapeRule}
+$doc.DefaultPageSettings.Landscape = $script:wantLandscape;
+$doc.PrinterSettings.DefaultPageSettings.Landscape = $script:wantLandscape;
+$script:pagesRemaining = \${pageEmitCount};
+$doc.add_QueryPageSettings({
+  param($s, $e);
+  $e.PageSettings.Landscape = $script:wantLandscape;
+  $e.PageSettings.Color = \${isColor ? '$true' : '$false'};
+  $e.PageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12);
+});
+$doc.add_PrintPage({
+  param($s, $e);
+  if ($script:img) {
+    $b = $e.MarginBounds;
+    if ($script:wantLandscape -and $b.Height -gt $b.Width -and $script:img.Width -gt $script:img.Height) {
+      $script:img.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone);
+    } elseif (-not $script:wantLandscape -and $b.Width -gt $b.Height -and $script:img.Height -gt $script:img.Width) {
+      $script:img.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone);
+    }
+    $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic;
+    $e.Graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality;
+    $scale = [Math]::Min($b.Width / $script:img.Width, $b.Height / $script:img.Height);
+    $w = [int]($script:img.Width * $scale);
+    $h = [int]($script:img.Height * $scale);
+    $x = $b.X + [int](($b.Width - $w) / 2);
+    $y = $b.Y + [int](($b.Height - $h) / 2);
+    $e.Graphics.DrawImage($script:img, $x, $y, $w, $h);
+  }
+  $script:pagesRemaining--;
+  $e.HasMorePages = ($script:pagesRemaining -gt 0);
+});
+$doc.Print();
+$doc.Dispose();
+if ($script:img) { $script:img.Dispose(); $script:img = $null; }
+\`;
         const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
-        const { err } = await execAsync('powershell -NoProfile -EncodedCommand ' + encoded);
+        const err = await execAsync(\`powershell -NoProfile -EncodedCommand \${encoded}\`);
         if (err) {
-          await execAsync('mspaint.exe /pt "' + safePath + '" "' + safePrinter + '"');
+          addLog('warn', 'Image PrintDocument fallback -> mspaint /pt');
+          await execAsync(\`mspaint.exe /pt "\${absolutePath}" "\${cleanPrinter}"\`);
         }
       };
 
@@ -997,197 +1089,538 @@ async function sendToPrinter(filePath, printerName, printConfig = {}) {
         if (manualDuplex) {
           const frontCopies = Math.ceil(copies / 2);
           const backCopies = Math.floor(copies / 2);
-          console.log('[DUPLEX] Manual-duplex printer (' + cleanPrinter + '). Pass 1 printing ' + frontCopies + ' front page(s)...');
-          await runImagePass(frontCopies, 1, 'Simplex');
+          await printImagePass(frontCopies, 1, 'Simplex');
           if (backCopies > 0) {
-            await promptManualFlip('Side 1 printed (' + frontCopies + ' page(s)). Flip sheet(s) & reload tray for Side 2 (' + backCopies + ' page(s)).');
-            await runImagePass(backCopies, 1, 'Simplex');
+            await promptManualFlip(orderNumber, \`Side 1 printed (\${frontCopies} image copy). Flip page(s) to print Side 2 (\${backCopies}).\`);
+            await printImagePass(backCopies, 1, 'Simplex');
           }
         } else {
           const hwDuplex = rawOrient === 'LANDSCAPE' ? 'Horizontal' : 'Vertical';
-          await runImagePass(copies, 1, hwDuplex);
+          await printImagePass(copies, 1, hwDuplex);
         }
       } else {
-        await runImagePass(1, copies, 'Simplex');
+        if (isDuplex && copies === 1) {
+          addLog('info', 'Note: 1-page image with 1 copy has no back page; printing 1 sheet cleanly.');
+        }
+        await printImagePass(1, copies, 'Simplex');
       }
-
-      console.log('[AGENT] Image spooled successfully to ' + (safePrinter || 'default printer'));
+      addLog('success', \`Image spooled cleanly to "\${cleanPrinter}".\`);
       return true;
     }
 
-    const sumatraPath = path.join(__dirname, 'SumatraPDF.exe');
-    if (fs.existsSync(sumatraPath)) {
+    const sumatraPath = resolveSumatraPath();
+    if (sumatraPath) {
       const effectivePdfOrient = rawOrient === 'AUTO' ? detectedOrient : rawOrient;
       const orientSetting = effectivePdfOrient === 'LANDSCAPE' ? ',landscape' : effectivePdfOrient === 'PORTRAIT' ? ',portrait' : '';
       const colorSetting = isColor ? 'color' : 'monochrome';
+
+      const runSumatra = async (duplexFlag, rangeArg) => {
+        const pageRangeSetting = rangeArg ? \`,\${rangeArg}\` : '';
+        const settings = \`copies=\${copies},\${colorSetting},\${duplexFlag},\${scaleMode}\${orientSetting}\${pageRangeSetting}\`;
+        const cmd = \`"\${sumatraPath}" -print-to "\${cleanPrinter}" -print-settings "\${settings}" -silent "\${absolutePath}"\`;
+        addLog('info', \`SumatraPDF spool: [\${settings}]\`);
+        const err = await execAsync(cmd);
+        if (err) addLog('warn', \`SumatraPDF notice: \${err.message}\`);
+      };
 
       if (isDuplex && manualDuplex) {
         const totalPages = getPdfPageCountSafe(absolutePath, printConfig);
         const selectedPages = expandPageRange(rawPageRange, totalPages);
         if (selectedPages.length >= 2) {
-          const frontPages = [];
-          const backPages = [];
-          for (let i = 0; i < selectedPages.length; i++) {
-            if (i % 2 === 0) frontPages.push(selectedPages[i]);
-            else backPages.push(selectedPages[i]);
-          }
+          const frontPages = selectedPages.filter((_, idx) => idx % 2 === 0);
+          const backPages = selectedPages.filter((_, idx) => idx % 2 === 1);
           const frontRange = compressPageNumbers(frontPages);
           const backRange = compressPageNumbers(backPages);
 
-          const frontSettings = 'copies=' + copies + ',' + colorSetting + ',simplex,' + scaleMode + orientSetting + ',' + frontRange;
-          const frontCmd = cleanPrinter
-            ? '"' + sumatraPath + '" -print-to "' + cleanPrinter + '" -print-settings "' + frontSettings + '" -silent "' + absolutePath + '"'
-            : '"' + sumatraPath + '" -print-to-default -print-settings "' + frontSettings + '" -silent "' + absolutePath + '"';
-          console.log('[DUPLEX] Manual-duplex Pass 1: Side 1 pages [' + frontRange + ']');
-          await execAsync(frontCmd, { timeout: 60000 });
-
+          await runSumatra('simplex', frontRange);
           if (backRange) {
-            await promptManualFlip('Side 1 printed (Pages: ' + frontRange + '). Flip stack & reload tray for Side 2 (Pages: ' + backRange + ').');
-            const backSettings = 'copies=' + copies + ',' + colorSetting + ',simplex,' + scaleMode + orientSetting + ',' + backRange;
-            const backCmd = cleanPrinter
-              ? '"' + sumatraPath + '" -print-to "' + cleanPrinter + '" -print-settings "' + backSettings + '" -silent "' + absolutePath + '"'
-              : '"' + sumatraPath + '" -print-to-default -print-settings "' + backSettings + '" -silent "' + absolutePath + '"';
-            console.log('[DUPLEX] Manual-duplex Pass 2: Side 2 pages [' + backRange + ']');
-            await execAsync(backCmd, { timeout: 60000 });
+            await promptManualFlip(orderNumber, \`Side 1 printed (Pages: \${frontRange}). Flip stack & print Side 2 (Pages: \${backRange}).\`);
+            await runSumatra('simplex', backRange);
           }
-          console.log('[AGENT] Both-side manual duplex PDF print completed.');
+          addLog('success', \`2-pass manual duplex PDF printed to "\${cleanPrinter}".\`);
           return true;
         } else if (totalPages === 0 && !hasSpecificPages) {
-          const frontSettings = 'copies=' + copies + ',' + colorSetting + ',simplex,' + scaleMode + orientSetting + ',odd';
-          const frontCmd = cleanPrinter
-            ? '"' + sumatraPath + '" -print-to "' + cleanPrinter + '" -print-settings "' + frontSettings + '" -silent "' + absolutePath + '"'
-            : '"' + sumatraPath + '" -print-to-default -print-settings "' + frontSettings + '" -silent "' + absolutePath + '"';
-          console.log('[DUPLEX] Manual-duplex Pass 1: Odd pages');
-          await execAsync(frontCmd, { timeout: 60000 });
-          await promptManualFlip('Odd pages printed. Flip stack & reload tray for Even pages.');
-          const backSettings = 'copies=' + copies + ',' + colorSetting + ',simplex,' + scaleMode + orientSetting + ',even';
-          const backCmd = cleanPrinter
-            ? '"' + sumatraPath + '" -print-to "' + cleanPrinter + '" -print-settings "' + backSettings + '" -silent "' + absolutePath + '"'
-            : '"' + sumatraPath + '" -print-to-default -print-settings "' + backSettings + '" -silent "' + absolutePath + '"';
-          console.log('[DUPLEX] Manual-duplex Pass 2: Even pages');
-          await execAsync(backCmd, { timeout: 60000 });
-          console.log('[AGENT] Both-side manual duplex PDF print completed.');
+          await runSumatra('simplex', 'odd');
+          await promptManualFlip(orderNumber, 'Odd pages printed. Flip stack & print Even pages.');
+          await runSumatra('simplex', 'even');
+          addLog('success', \`2-pass odd/even duplex PDF printed to "\${cleanPrinter}".\`);
           return true;
         }
       }
 
-      const duplexSetting = isDuplex
-        ? (effectivePdfOrient === 'LANDSCAPE' ? 'duplexshort' : 'duplexlong')
-        : 'simplex';
-      const pageRangeSetting = hasSpecificPages ? ',' + rawPageRange.toLowerCase() : '';
-      const settings = 'copies=' + copies + ',' + colorSetting + ',' + duplexSetting + ',' + scaleMode + orientSetting + pageRangeSetting;
-      const cmd = cleanPrinter
-        ? '"' + sumatraPath + '" -print-to "' + cleanPrinter + '" -print-settings "' + settings + '" -silent "' + absolutePath + '"'
-        : '"' + sumatraPath + '" -print-to-default -print-settings "' + settings + '" -silent "' + absolutePath + '"';
-
-      console.log('[ENGINE] Executing hardware spool...');
-      const { err } = await execAsync(cmd, { timeout: 60000 });
-      if (err) console.warn('[AGENT] SumatraPDF notice: ' + err.message);
-      else console.log('[AGENT] Document successfully queued in physical printer spooler.');
+      const duplexSetting = isDuplex ? (effectivePdfOrient === 'LANDSCAPE' ? 'duplexshort' : 'duplexlong') : 'simplex';
+      await runSumatra(duplexSetting, hasSpecificPages ? rawPageRange.toLowerCase() : '');
+      addLog('success', \`PDF spooled cleanly to "\${cleanPrinter}".\`);
       return true;
     }
 
-    const psPrint = cleanPrinter
-      ? 'powershell -NoProfile -Command "Start-Process -FilePath ' + JSON.stringify(safePath) + ' -Verb PrintTo -ArgumentList ' + JSON.stringify(safePrinter) + ' -PassThru | ForEach-Object { Start-Sleep -Seconds 3; if (!$_.HasExited) { $_.Kill() } }"'
-      : 'powershell -NoProfile -Command "Start-Process -FilePath ' + JSON.stringify(safePath) + ' -Verb Print -PassThru | ForEach-Object { Start-Sleep -Seconds 3; if (!$_.HasExited) { $_.Kill() } }"';
-
+    const psPrint = \`powershell -NoProfile -Command "Start-Process -FilePath '\${safePath}' -Verb PrintTo -ArgumentList '\${safePrinter}' -PassThru | ForEach-Object { Start-Sleep -Seconds 4; if (!$_.HasExited) { $_.Kill() } }"\`;
     await execAsync(psPrint);
+    addLog('success', \`Document sent via Windows PrintTo to "\${cleanPrinter}".\`);
     return true;
   } else {
     const lpOrient = rawOrient === 'LANDSCAPE' ? ' -o landscape' : rawOrient === 'PORTRAIT' ? ' -o portrait' : '';
     const lpDuplex = isDuplex
-      ? (rawOrient === 'LANDSCAPE' ? ' -o sides=two-sided-short-edge' : ' -o sides=two-sided-long-edge')
+      ? rawOrient === 'LANDSCAPE'
+        ? ' -o sides=two-sided-short-edge'
+        : ' -o sides=two-sided-long-edge'
       : ' -o sides=one-sided';
-    const lpPages = hasSpecificPages && /^[0-9,\\-]+$/.test(rawPageRange) ? ' -P "' + rawPageRange + '"' : '';
-    const lpCommand = cleanPrinter
-      ? 'lp -d "' + cleanPrinter + '" -n ' + copies + lpDuplex + lpOrient + lpPages + ' "' + filePath + '"'
-      : 'lp -n ' + copies + lpDuplex + lpOrient + lpPages + ' "' + filePath + '"';
-    await execAsync(lpCommand);
+    const lpPages = hasSpecificPages && /^[0-9,\\-]+$/.test(rawPageRange) ? \` -P "\${rawPageRange}"\` : '';
+    await execAsync(\`lp -d "\${cleanPrinter}" -n \${copies}\${lpDuplex}\${lpOrient}\${lpPages} "\${filePath}"\`);
     return true;
   }
 }
 
+async function printTestPage() {
+  const cleanPrinter = resolveHardwarePrinter(defaultPrinterName);
+  const safePrinter = cleanPrinter.replace(/'/g, "''");
+  const stamp = new Date().toLocaleString();
+  const psScript = \`
+Add-Type -AssemblyName System.Drawing;
+$doc = New-Object System.Drawing.Printing.PrintDocument;
+$doc.PrinterSettings.PrinterName = '\${safePrinter}';
+$doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(45, 45, 45, 45);
+$doc.add_PrintPage({
+  param($s, $e);
+  $g = $e.Graphics;
+  $b = $e.MarginBounds;
+  $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::Black, 3);
+  $g.DrawRectangle($pen, $b.X, $b.Y, $b.Width, $b.Height);
+  $fTitle = New-Object System.Drawing.Font('Arial', 22, [System.Drawing.FontStyle]::Bold);
+  $fBody = New-Object System.Drawing.Font('Arial', 12, [System.Drawing.FontStyle]::Regular);
+  $brush = [System.Drawing.Brushes]::Black;
+  $g.DrawString('PRINTX PRINTER STATION v2.0 - TEST PAGE', $fTitle, $brush, $b.X + 24, $b.Y + 32);
+  $g.DrawString('Active Printer: \${safePrinter}', $fBody, $brush, $b.X + 24, $b.Y + 86);
+  $g.DrawString('Shop Slug: \${config.shopSlug.replace(/'/g, "''")}', $fBody, $brush, $b.X + 24, $b.Y + 114);
+  $g.DrawString('Printed At: \${stamp.replace(/'/g, "''")}', $fBody, $brush, $b.X + 24, $b.Y + 142);
+  $g.DrawString('Status: Hardware connection verified & ready for customer jobs!', $fBody, $brush, $b.X + 24, $b.Y + 186);
+  $e.HasMorePages = $false;
+});
+$doc.Print();
+$doc.Dispose();
+\`;
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+  const err = await execAsync(\`powershell -NoProfile -EncodedCommand \${encoded}\`);
+  if (err) throw err;
+  addLog('success', \`Test page sent to "\${cleanPrinter}".\`);
+  return cleanPrinter;
+}
+
 async function pollPrintJobs() {
   try {
-    const jobs = await apiRequest('/api/agent/jobs?shopSlug=' + encodeURIComponent(config.shopSlug), 'GET');
+    const jobs = await apiRequest(\`/api/agent/jobs?shopSlug=\${encodeURIComponent(config.shopSlug)}\`, 'GET');
+    if (!Array.isArray(jobs) || jobs.length === 0) return;
 
-    if (Array.isArray(jobs) && jobs.length > 0) {
-      for (const job of jobs) {
-        if (processingJobs.has(job.orderNumber)) continue;
-        processingJobs.add(job.orderNumber);
+    for (const job of jobs) {
+      if (processingJobs.has(job.orderNumber)) continue;
+      processingJobs.add(job.orderNumber);
 
-        console.log('\\n======================================================');
-        console.log('[NEW ORDER] Paid Print Order Received: ' + job.orderNumber);
-        console.log('[DOCUMENT]  ' + job.documentName);
-        console.log('[CONFIG]    ' + job.config.copies + ' Copies | ' + job.config.colorMode + ' | ' + job.config.printSide);
-        console.log('======================================================');
+      upsertJobRecord({
+        orderNumber: job.orderNumber,
+        documentName: job.documentName,
+        copies: job.config?.copies || 1,
+        colorMode: job.config?.colorMode || 'BW',
+        printSide: job.config?.printSide || 'SINGLE',
+        orientation: job.config?.orientation || 'AUTO',
+        printerName: defaultPrinterName || 'Detecting...',
+        status: 'PRINTING',
+        error: '',
+      });
 
-        try {
-          await apiRequest('/api/agent/jobs/status', 'POST', {
-            orderNumber: job.orderNumber,
-            status: 'PRINTING',
-            printerName: defaultPrinterName,
-          });
+      addLog('info', \`Order \${job.orderNumber}: "\${job.documentName}" (\${job.config?.copies || 1}x \${job.config?.colorMode} \${job.config?.printSide})\`);
 
-          const localPdfPath = path.join(TEMP_DIR, job.orderNumber + '_' + job.fileKey);
-          console.log('[DOWNLOAD] Downloading document...');
-          await downloadFile(job.downloadUrl, localPdfPath);
+      try {
+        const targetPrinter = resolveHardwarePrinter(defaultPrinterName);
+        await apiRequest('/api/agent/jobs/status', 'POST', {
+          orderNumber: job.orderNumber,
+          status: 'PRINTING',
+          printerName: targetPrinter,
+        });
 
-          if (config.autoPrint) {
-            await sendToPrinter(localPdfPath, defaultPrinterName, job.config);
-          }
+        const localFilePath = path.join(TEMP_DIR, \`\${job.orderNumber}_\${job.fileKey}\`);
+        await downloadFile(job.downloadUrl, localFilePath);
 
-          await apiRequest('/api/agent/jobs/status', 'POST', {
-            orderNumber: job.orderNumber,
-            status: 'PRINTED',
-            printerName: defaultPrinterName,
-          });
-
-          console.log('[SUCCESS] Order ' + job.orderNumber + ' printed successfully!\\n');
-        } catch (jobErr) {
-          console.error('[ERROR] Order ' + job.orderNumber + ' failed:', jobErr.message);
-          await apiRequest('/api/agent/jobs/status', 'POST', {
-            orderNumber: job.orderNumber,
-            status: 'FAILED',
-            errorMessage: jobErr.message,
-          });
-        } finally {
-          processingJobs.delete(job.orderNumber);
+        if (config.autoPrint) {
+          await sendToPrinter(localFilePath, targetPrinter, job.config, job.orderNumber);
+        } else {
+          addLog('warn', \`Auto-print paused: saved \${job.orderNumber} locally.\`);
         }
+
+        await apiRequest('/api/agent/jobs/status', 'POST', {
+          orderNumber: job.orderNumber,
+          status: 'PRINTED',
+          printerName: targetPrinter,
+        });
+
+        upsertJobRecord({
+          orderNumber: job.orderNumber,
+          printerName: targetPrinter,
+          status: 'PRINTED',
+          localFilePath,
+          config: job.config,
+        });
+      } catch (jobErr) {
+        addLog('error', \`Order \${job.orderNumber} failed: \${jobErr.message}\`);
+        upsertJobRecord({
+          orderNumber: job.orderNumber,
+          status: 'FAILED',
+          error: jobErr.message,
+        });
+        await apiRequest('/api/agent/jobs/status', 'POST', {
+          orderNumber: job.orderNumber,
+          status: 'FAILED',
+          errorMessage: jobErr.message,
+        });
+      } finally {
+        processingJobs.delete(job.orderNumber);
       }
     }
   } catch (err) {
-    // Retry next interval
+    // Retry next poll interval
   }
+}
+
+function buildStationHtml() {
+  return \`<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>PrintX Printer Station v2.0</title>
+<style>
+  :root { --bg:#f4f6f9; --card:#ffffff; --ink:#0f172a; --muted:#475569; --accent:#2563eb; --ok:#16a34a; --warn:#d97706; --bad:#dc2626; }
+  * { box-sizing:border-box; margin:0; padding:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  body { background:var(--bg); color:var(--ink); padding:20px; }
+  .wrap { max-width:960px; margin:0 auto; display:grid; gap:16px; }
+  .bar { display:flex; align-items:center; justify-content:space-between; background:var(--card); border:2px solid var(--ink); border-radius:14px; padding:14px 18px; box-shadow:4px 4px 0 var(--ink); }
+  .brand { display:flex; align-items:center; gap:12px; }
+  .logo { width:40px; height:40px; border-radius:10px; background:var(--ink); color:#fff; display:grid; place-items:center; font-weight:900; font-size:18px; }
+  .title { font-size:18px; font-weight:800; letter-spacing:-0.3px; }
+  .sub { font-size:12px; color:var(--muted); font-weight:600; }
+  .pill { display:inline-flex; align-items:center; gap:6px; padding:6px 12px; border-radius:999px; border:2px solid var(--ink); font-size:12px; font-weight:800; background:#dcfce7; color:#14532d; }
+  .pill.off { background:#fee2e2; color:#7f1d1d; }
+  .dot { width:8px; height:8px; border-radius:50%; background:currentColor; }
+  .grid { display:grid; grid-template-columns:1.2fr 0.8fr; gap:16px; }
+  .card { background:var(--card); border:2px solid var(--ink); border-radius:14px; padding:16px; box-shadow:4px 4px 0 var(--ink); }
+  .card h2 { font-size:14px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin-bottom:12px; }
+  select, button { font:inherit; border:2px solid var(--ink); border-radius:10px; padding:9px 12px; font-weight:700; cursor:pointer; }
+  select { width:100%; background:#fff; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:12px; }
+  .btn { background:#fff; color:var(--ink); box-shadow:2px 2px 0 var(--ink); transition:transform .08s; }
+  .btn:active { transform:translate(1px,1px); box-shadow:1px 1px 0 var(--ink); }
+  .btn.primary { background:var(--ink); color:#fff; }
+  .btn.green { background:#16a34a; color:#fff; }
+  .btn.amber { background:#f59e0b; color:#000; font-size:15px; padding:12px 18px; }
+  .badge { display:inline-block; padding:3px 8px; border:1.5px solid var(--ink); border-radius:6px; font-size:11px; font-weight:800; background:#e2e8f0; }
+  .badge.ok { background:#dcfce7; color:#14532d; }
+  .badge.warn { background:#fef3c7; color:#92400e; }
+  .badge.bad { background:#fee2e2; color:#991b1b; }
+  .flipBanner { background:#fef08a; border:3px solid var(--ink); border-radius:14px; padding:16px; box-shadow:5px 5px 0 var(--ink); display:none; align-items:center; justify-content:space-between; gap:12px; }
+  .flipBanner.show { display:flex; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid #cbd5e1; }
+  th { font-size:11px; text-transform:uppercase; color:var(--muted); }
+  .logs { background:#0f172a; color:#e2e8f0; border-radius:10px; padding:10px 12px; font-family:Consolas,monospace; font-size:12px; max-height:170px; overflow:auto; line-height:1.45; }
+  .log-warn { color:#fbbf24; }
+  .log-error { color:#f87171; }
+  .log-success { color:#4ade80; }
+  @media (max-width:780px) { .grid { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <div class="brand">
+      <div class="logo">PX</div>
+      <div>
+        <div class="title">PRINTX PRINTER STATION v2.0</div>
+        <div class="sub" id="shopMeta">Connecting...</div>
+      </div>
+    </div>
+    <div class="pill" id="connPill"><span class="dot"></span><span id="connText">Connecting</span></div>
+  </div>
+
+  <div class="flipBanner" id="flipBanner">
+    <div>
+      <div style="font-weight:900;font-size:16px;">BOTH-SIDE PRINT PAUSE — FLIP PAPER NOW</div>
+      <div id="flipMsg" style="font-size:13px;font-weight:600;margin-top:4px;"></div>
+    </div>
+    <button class="btn amber" onclick="confirmFlip()">Print Side 2 Now</button>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Hardware Printer (Virtual PDF Printers Blocked)</h2>
+      <select id="printerSelect" onchange="changePrinter(this.value)"></select>
+      <div class="row">
+        <span class="badge ok" id="activeBadge">Active: --</span>
+        <span class="badge warn" id="duplexBadge">Duplex: --</span>
+      </div>
+      <div class="row">
+        <button class="btn primary" onclick="testPrint()">Print Test Page</button>
+        <button class="btn" onclick="refreshPrinters()">Refresh Printers</button>
+        <button class="btn" id="duplexToggleBtn" onclick="toggleManualDuplex()">Toggle 2-Pass Duplex</button>
+        <button class="btn" id="autoToggleBtn" onclick="toggleAutoPrint()">Auto-Print: ON</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Quick Guide</h2>
+      <div style="font-size:13px;line-height:1.55;color:var(--muted);display:grid;gap:6px;">
+        <div><strong>1.</strong> Virtual printers like <em>Microsoft Print to PDF</em> are auto-skipped.</div>
+        <div><strong>2.</strong> <strong>Canon G3010</strong> uses 2-Pass Manual Duplex: Side 1 prints first, then flip sheets and click <strong>Print Side 2</strong>.</div>
+        <div><strong>3.</strong> Click <strong>Print Test Page</strong> to verify ink, paper & USB anytime.</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Recent Print Jobs</h2>
+    <table>
+      <thead><tr><th>Order</th><th>Document</th><th>Config</th><th>Printer</th><th>Status</th><th>Action</th></tr></thead>
+      <tbody id="jobsBody"><tr><td colspan="6" style="color:#64748b;">Waiting for incoming paid print jobs...</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Live Spooler Logs</h2>
+    <div class="logs" id="logsBox"></div>
+  </div>
+</div>
+<script>
+let lastState = null;
+async function api(path, method='GET', body=null) {
+  const r = await fetch(path, { method, headers:{'Content-Type':'application/json'}, body: body ? JSON.stringify(body) : null });
+  return r.json();
+}
+function esc(s){ return String(s||'').replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+async function loadState() {
+  try {
+    const s = await api('/api/state');
+    lastState = s;
+    document.getElementById('shopMeta').textContent = s.agentName + ' (' + s.shopSlug + ') • ' + s.serverUrl;
+    const pill = document.getElementById('connPill');
+    pill.className = 'pill' + (s.serverConnected ? '' : ' off');
+    document.getElementById('connText').textContent = s.serverConnected ? 'Cloud Connected' : 'Reconnecting...';
+
+    const sel = document.getElementById('printerSelect');
+    const prevVal = sel.value;
+    sel.innerHTML = '';
+    (s.printers || []).forEach(p => {
+      const opt = document.createElement('option');
+      opt.value = p.name;
+      opt.disabled = !!p.isVirtual;
+      opt.textContent = p.name + (p.isVirtual ? ' [VIRTUAL - BLOCKED]' : (p.isOnline ? ' [READY]' : ' [OFFLINE]'));
+      if (p.name === s.activePrinter) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    if (!s.activePrinter && s.printers?.length && prevVal) sel.value = prevVal;
+
+    document.getElementById('activeBadge').textContent = 'Active: ' + (s.activePrinter || 'NONE FOUND');
+    document.getElementById('duplexBadge').textContent = s.manualDuplexMode ? 'Both-Side: 2-Pass Manual Flip' : 'Both-Side: Auto Hardware';
+    document.getElementById('autoToggleBtn').textContent = 'Auto-Print: ' + (s.autoPrint ? 'ON' : 'PAUSED');
+
+    const fb = document.getElementById('flipBanner');
+    if (s.pendingFlip) {
+      fb.classList.add('show');
+      document.getElementById('flipMsg').textContent = 'Order ' + s.pendingFlip.orderNumber + ': ' + s.pendingFlip.message;
+    } else {
+      fb.classList.remove('show');
+    }
+
+    const jb = document.getElementById('jobsBody');
+    if (!s.jobs || s.jobs.length === 0) {
+      jb.innerHTML = '<tr><td colspan="6" style="color:#64748b;">Waiting for incoming paid print jobs...</td></tr>';
+    } else {
+      jb.innerHTML = s.jobs.map(j => {
+        const cls = j.status === 'PRINTED' ? 'ok' : j.status === 'FAILED' ? 'bad' : 'warn';
+        const btn = j.canReprint ? '<button class="btn" style="padding:4px 8px;font-size:11px;" onclick="reprint(\\\\''+esc(j.orderNumber)+'\\\\')">Reprint</button>' : '-';
+        return '<tr><td><strong>'+esc(j.orderNumber)+'</strong></td><td>'+esc(j.documentName)+'</td><td>'+esc(j.copies)+'x '+esc(j.colorMode)+' '+esc(j.printSide)+'</td><td>'+esc(j.printerName)+'</td><td><span class="badge '+cls+'">'+esc(j.status)+'</span>'+(j.error?' <small style="color:#dc2626">'+esc(j.error)+'</small>':'')+'</td><td>'+btn+'</td></tr>';
+      }).join('');
+    }
+
+    document.getElementById('logsBox').innerHTML = (s.logs || []).map(l => '<div class="log-'+esc(l.level)+'">['+esc(l.time)+'] '+esc(l.message)+'</div>').join('');
+  } catch (e) {}
+}
+async function changePrinter(name) { await api('/api/printer', 'POST', { printerName: name }); loadState(); }
+async function refreshPrinters() { await api('/api/refresh-printers', 'POST'); loadState(); }
+async function testPrint() { const r = await api('/api/test-print', 'POST'); if (!r.ok) alert(r.error || 'Test print failed'); loadState(); }
+async function toggleManualDuplex() { if (!lastState) return; await api('/api/settings', 'POST', { manualDuplex: !lastState.manualDuplexMode }); loadState(); }
+async function toggleAutoPrint() { if (!lastState) return; await api('/api/settings', 'POST', { autoPrint: !lastState.autoPrint }); loadState(); }
+async function confirmFlip() { await api('/api/confirm-flip', 'POST'); loadState(); }
+async function reprint(orderNumber) { await api('/api/reprint', 'POST', { orderNumber }); loadState(); }
+loadState();
+setInterval(loadState, 1200);
+</script>
+</body>
+</html>\`;
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (e) {
+        resolve({});
+      }
+    });
+  });
+}
+
+function startUiServer() {
+  return new Promise((resolve) => {
+    const server = http.createServer(async (req, res) => {
+      const reqPath = (req.url || '/').split('?')[0];
+      if (req.method === 'GET' && reqPath === '/') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end(buildStationHtml());
+      }
+      res.setHeader('Content-Type', 'application/json');
+
+      if (req.method === 'GET' && reqPath === '/api/state') {
+        const manualDuplexMode = config.manualDuplex !== undefined ? Boolean(config.manualDuplex) : isManualDuplexPrinter(defaultPrinterName);
+        return res.end(
+          JSON.stringify({
+            version: AGENT_VERSION,
+            shopSlug: config.shopSlug,
+            agentName: config.agentName,
+            serverUrl: config.serverUrl,
+            autoPrint: Boolean(config.autoPrint),
+            printers: activePrinters,
+            activePrinter: defaultPrinterName,
+            manualDuplexMode,
+            serverConnected,
+            lastHeartbeatAt,
+            pendingFlip: pendingFlipState
+              ? { orderNumber: pendingFlipState.orderNumber, message: pendingFlipState.message, startedAt: pendingFlipState.startedAt }
+              : null,
+            jobs: jobHistory.map((j) => ({ ...j, canReprint: Boolean(j.localFilePath && fs.existsSync(j.localFilePath)) })),
+            logs: activityLogs,
+          })
+        );
+      }
+
+      if (req.method === 'POST' && reqPath === '/api/printer') {
+        const body = await readJsonBody(req);
+        if (!body.printerName || isVirtualPrinter(body.printerName)) {
+          res.statusCode = 400;
+          return res.end(JSON.stringify({ ok: false, error: 'Virtual printer cannot be selected.' }));
+        }
+        config.preferredPrinter = body.printerName;
+        defaultPrinterName = body.printerName;
+        saveConfig();
+        addLog('success', \`Active hardware printer set to "\${body.printerName}" (saved).\`);
+        sendHeartbeat();
+        return res.end(JSON.stringify({ ok: true, activePrinter: defaultPrinterName }));
+      }
+
+      if (req.method === 'POST' && reqPath === '/api/settings') {
+        const body = await readJsonBody(req);
+        if (typeof body.autoPrint === 'boolean') config.autoPrint = body.autoPrint;
+        if (typeof body.manualDuplex === 'boolean') config.manualDuplex = body.manualDuplex;
+        saveConfig();
+        addLog('info', \`Settings updated (autoPrint=\${config.autoPrint}, manualDuplex=\${config.manualDuplex}).\`);
+        return res.end(JSON.stringify({ ok: true }));
+      }
+
+      if (req.method === 'POST' && reqPath === '/api/refresh-printers') {
+        await detectPrinters();
+        await sendHeartbeat();
+        return res.end(JSON.stringify({ ok: true, printers: activePrinters, activePrinter: defaultPrinterName }));
+      }
+
+      if (req.method === 'POST' && reqPath === '/api/test-print') {
+        try {
+          const printerUsed = await printTestPage();
+          return res.end(JSON.stringify({ ok: true, printer: printerUsed }));
+        } catch (err) {
+          addLog('error', 'Test print failed: ' + err.message);
+          res.statusCode = 500;
+          return res.end(JSON.stringify({ ok: false, error: err.message }));
+        }
+      }
+
+      if (req.method === 'POST' && reqPath === '/api/confirm-flip') {
+        if (pendingFlipState && typeof pendingFlipState.resolve === 'function') {
+          pendingFlipState.resolve();
+          return res.end(JSON.stringify({ ok: true }));
+        }
+        return res.end(JSON.stringify({ ok: false }));
+      }
+
+      if (req.method === 'POST' && reqPath === '/api/reprint') {
+        const body = await readJsonBody(req);
+        const rec = jobHistory.find((j) => j.orderNumber === body.orderNumber);
+        if (rec && rec.localFilePath && fs.existsSync(rec.localFilePath)) {
+          sendToPrinter(rec.localFilePath, defaultPrinterName, rec.config || {}, rec.orderNumber).catch((e) =>
+            addLog('error', 'Reprint failed: ' + e.message)
+          );
+          return res.end(JSON.stringify({ ok: true }));
+        }
+        res.statusCode = 404;
+        return res.end(JSON.stringify({ ok: false, error: 'Order file not cached locally.' }));
+      }
+
+      res.statusCode = 404;
+      res.end(JSON.stringify({ ok: false }));
+    });
+
+    const tryListen = (port) => {
+      server.once('error', () => tryListen(port + 1));
+      server.listen(port, '127.0.0.1', () => {
+        uiPort = port;
+        resolve(port);
+      });
+    };
+    tryListen(4321);
+  });
+}
+
+function openDesktopAppWindow(url) {
+  if (process.platform !== 'win32' || config.openUi === false) return;
+  const browsers = [
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\\\Program Files (x86)', 'Microsoft\\\\Edge\\\\Application\\\\msedge.exe'),
+    path.join(process.env.ProgramFiles || 'C:\\\\Program Files', 'Microsoft\\\\Edge\\\\Application\\\\msedge.exe'),
+    path.join(process.env.ProgramFiles || 'C:\\\\Program Files', 'Google\\\\Chrome\\\\Application\\\\chrome.exe'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\\\Program Files (x86)', 'Google\\\\Chrome\\\\Application\\\\chrome.exe'),
+  ];
+  const exe = browsers.find((p) => fs.existsSync(p));
+  try {
+    if (exe) {
+      const child = spawn(exe, [\`--app=\${url}\`, '--window-size=1020,760'], { detached: true, stdio: 'ignore' });
+      child.unref();
+    } else {
+      exec(\`start "" "\${url}"\`, { windowsHide: true });
+    }
+  } catch (e) {}
 }
 
 async function start() {
   console.clear();
-  console.log(
-\`╔════════════════════════════════════════════════════════════╗
-║             PRINTX SHOP DESKTOP PRINTER AGENT              ║
-║         Automated Hardware Spooler for Xerox Stations      ║
-╚════════════════════════════════════════════════════════════╝\`
-  );
-
-  console.log('📍 Connecting to Server : ' + config.serverUrl);
-  console.log('🏪 Shop Slug           : ' + config.shopSlug);
-  console.log('🖥️ Agent Name          : ' + config.agentName);
+  console.log('==================================================================');
+  console.log(\`           PRINTX PRINTER STATION v\${AGENT_VERSION} - LIVE BRIDGE\`);
+  console.log('==================================================================');
 
   await detectPrinters();
-  console.log('\\n🖨️ Detected Hardware Printers (' + activePrinters.length + '):');
+  console.log(\`Shop Slug       : \${config.shopSlug}\`);
+  console.log(\`Server          : \${config.serverUrl}\`);
+  console.log(\`Detected Printers (\${activePrinters.length}):\`);
   activePrinters.forEach((p, idx) => {
     const isDef = p.name === defaultPrinterName ? ' (DEFAULT / ACTIVE)' : '';
-    const isVirt = isVirtualPrinter(p.name) ? ' [VIRTUAL - SKIPPED]' : '';
-    console.log('   ' + (idx + 1) + '. [' + (p.isOnline ? 'ONLINE' : 'OFFLINE') + '] ' + p.name + isDef + isVirt);
+    const isVirt = p.isVirtual ? ' [VIRTUAL - SKIPPED]' : '';
+    console.log(\`   \${idx + 1}. [\${p.isOnline ? 'ONLINE' : 'OFFLINE'}] \${p.name}\${isDef}\${isVirt}\`);
   });
-  if (!defaultPrinterName) {
-    console.warn('[WARNING] No physical printer selected! Connect your Canon/Epson/HP printer.');
-  }
 
-  console.log('\\n🚀 Agent is running and listening for customer print jobs...');
-  console.log('   (Keep this window open on your shop computer)\\n');
+  const port = await startUiServer();
+  const appUrl = \`http://127.0.0.1:\${port}\`;
+  console.log(\`Desktop App UI  : \${appUrl}\`);
+  console.log('==================================================================\\n');
+  addLog('success', \`Station v\${AGENT_VERSION} started. Active printer: \${defaultPrinterName || 'NONE'}\`);
 
+  openDesktopAppWindow(appUrl);
   await sendHeartbeat();
   setInterval(sendHeartbeat, config.heartbeatIntervalMs);
   setInterval(pollPrintJobs, config.pollIntervalMs);
@@ -1197,7 +1630,7 @@ start();
 `;
 
   const readmeTxt = `=======================================================
-          PRINTX SHOP PRINTER CONNECTOR AGENT
+       PRINTX PRINTER STATION v2.0 - DESKTOP AGENT
 =======================================================
 
 SHOP NAME : ${shop.name}
@@ -1207,11 +1640,9 @@ QUICK SETUP:
 ----------------------------------------------
 1. Right-click this ZIP file and click "Extract All..." to extract files to a folder.
 2. Double-click "start-agent.bat".
-3. That's it! The agent will automatically detect your connected Canon, HP, Epson, Brother, or any Xerox printer.
-
-Whenever a customer pays for a print job via QR Standee, it will automatically print directly from your printer!
-=======================================================
-`;
+3. PrintX Printer Station Desktop App will open automatically and auto-select your physical hardware printer (skipping Microsoft Print to PDF / OneNote).
+4. For PDF jobs: place SumatraPDF.exe in the same folder or use the repo PRINTX/agent folder directly.
+=======================================================`;
 
   zip.file('start-agent.bat', startBat);
   zip.file('agent.ps1', agentPs1);

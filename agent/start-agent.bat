@@ -10,8 +10,8 @@ echo                   Zero Setup - Auto Hardware Bridge
 echo ======================================================================
 echo.
 
-:: Clean up any duplicate background PowerShell agent processes safely without wmic
-powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"name = 'powershell.exe' and CommandLine like '%%agent.ps1%%' and ProcessId != $PID\" | Stop-Process -Force -ErrorAction SilentlyContinue" >nul 2>nul
+:: Clean up any duplicate stale agent processes (both Node.js and PowerShell)
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"(name = 'powershell.exe' and CommandLine like '%%agent.ps1%%') or (name = 'node.exe' and CommandLine like '%%agent.js%%')\" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue" >nul 2>nul
 
 where node >nul 2>nul
 if %ERRORLEVEL% EQU 0 (

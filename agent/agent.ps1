@@ -6,8 +6,8 @@ $Host.UI.RawUI.WindowTitle = "PrintX Shop Printer Agent"
 
 Clear-Host
 Write-Host "================================================================" -ForegroundColor Cyan
-Write-Host "             PRINTX SHOP DESKTOP PRINTER AGENT                  " -ForegroundColor Cyan
-Write-Host "             Automated Hardware Spooler (Native)                " -ForegroundColor Cyan
+Write-Host "          PRINTX PRINTER STATION v2.0 (NATIVE)                  " -ForegroundColor Cyan
+Write-Host "          Automated Hardware Spooler - Virtual Blocked          " -ForegroundColor Cyan
 Write-Host "================================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -215,7 +215,20 @@ function Request-ManualFlip([string]$message) {
     Write-Host $message -ForegroundColor White
     Write-Host "========================================================" -ForegroundColor Yellow
     if ([Environment]::UserInteractive) {
-        Read-Host "Flip pages & reload paper tray, then press ENTER to print Side 2" | Out-Null
+        try {
+            Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+            [System.Windows.Forms.MessageBox]::Show(
+                ($message + "`r`n`r`nFlip the printed pages, place them back in the paper tray, then click OK to print Side 2."),
+                "PrintX Both-Side Print - Flip Paper",
+                [System.Windows.Forms.MessageBoxButtons]::OK,
+                [System.Windows.Forms.MessageBoxIcon]::Information,
+                [System.Windows.Forms.MessageBoxDefaultButton]::Button1,
+                [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly
+            ) | Out-Null
+            return
+        } catch {
+            Read-Host "Flip pages & reload paper tray, then press ENTER to print Side 2" | Out-Null
+        }
     } else {
         Start-Sleep -Seconds 20
     }
