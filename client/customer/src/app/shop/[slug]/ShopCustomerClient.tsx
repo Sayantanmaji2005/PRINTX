@@ -174,7 +174,7 @@ export default function ShopCustomerPage() {
             {shop.name}
           </h2>
           <p className="text-xs text-slate-600 font-medium mt-2 leading-relaxed">
-            This Xerox counter&apos;s <strong>PRINTX Software Subscription (₹299/mo)</strong> is currently expired or paused. Please inform the shop counter staff to activate their license.
+            This Xerox counter&apos;s <strong>PRINTX Software Subscription (₹99/mo)</strong> is currently expired or paused. Please inform the shop counter staff to activate their license.
           </p>
 
           <div className="mt-6 p-4 rounded-2xl bg-slate-50 border-2 border-slate-900 text-xs text-left shadow-neo-sm space-y-1.5">

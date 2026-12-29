@@ -74,15 +74,26 @@ export class OrdersService {
       return totalDocumentPages;
     }
 
+    const lower = pageRange.trim().toLowerCase();
+    if (lower === 'odd') {
+      return Math.ceil(totalDocumentPages / 2);
+    }
+    if (lower === 'even') {
+      return Math.floor(totalDocumentPages / 2);
+    }
+
     try {
       const pages = new Set<number>();
       const parts = pageRange.split(',');
 
       for (const part of parts) {
         const trimmed = part.trim();
+        if (!trimmed) continue;
         if (trimmed.includes('-')) {
-          const [start, end] = trimmed.split('-').map((s) => parseInt(s.trim(), 10));
-          if (!isNaN(start) && !isNaN(end) && start <= end) {
+          const [a, b] = trimmed.split('-').map((s) => parseInt(s.trim(), 10));
+          if (!isNaN(a) && !isNaN(b)) {
+            const start = Math.min(a, b);
+            const end = Math.max(a, b);
             for (let i = Math.max(1, start); i <= Math.min(totalDocumentPages, end); i++) {
               pages.add(i);
             }

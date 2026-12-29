@@ -183,6 +183,8 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
     $mode = if ($printConfig.colorMode) { $printConfig.colorMode } else { "BW" }
     $side = if ($printConfig.printSide) { $printConfig.printSide } else { "SINGLE" }
     $orientation = if ($printConfig.orientation) { $printConfig.orientation.ToString().ToUpper() } else { "AUTO" }
+    $rawPageRange = if ($printConfig.pageRange) { ($printConfig.pageRange.ToString() -replace '\\s+', '') } else { "all" }
+    $hasSpecificPages = ($rawPageRange -ne "" -and $rawPageRange.ToLower() -ne "all" -and $rawPageRange -match '^([0-9,\\-]+|odd|even)$')
     $ext = [System.IO.Path]::GetExtension($filePath).ToLower()
     $cleanPath = (Resolve-Path $filePath).Path
     
@@ -195,7 +197,8 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
         }
     } catch {}
 
-    Write-Host ("[PRINT] Spooling to: " + $printerName + " (Copies: " + $copies + ", Mode: " + $mode + ", Duplex: " + $side + ", Orientation: " + $orientation + ")") -ForegroundColor Cyan
+    $pageLabel = if ($hasSpecificPages) { $rawPageRange } else { "ALL" }
+    Write-Host ("[PRINT] Spooling to: " + $printerName + " (Copies: " + $copies + ", Mode: " + $mode + ", Duplex: " + $side + ", Orientation: " + $orientation + ", Pages: " + $pageLabel + ")") -ForegroundColor Cyan
 
     # A. If Image (.jpg, .jpeg, .png, .bmp, .webp, .gif, .tif, .tiff), use Native .NET PrintDocument
     if ($ext -in @('.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp')) {
@@ -263,6 +266,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
             if ($mode -eq "COLOR") { $settings += ",color" } else { $settings += ",monochrome" }
             if ($side -eq "DOUBLE") { $settings += ",duplex" } else { $settings += ",simplex" }
             if ($orientation -eq "LANDSCAPE") { $settings += ",landscape" } elseif ($orientation -eq "PORTRAIT") { $settings += ",portrait" }
+            if ($hasSpecificPages) { $settings += "," + $rawPageRange.ToLower() }
 
             $argList = '-print-to "' + $printerName + '" -print-settings "' + $settings + '" -silent "' + $cleanPath + '"'
             Start-Process -FilePath $sumatraExe -ArgumentList $argList -Wait -WindowStyle Hidden
@@ -543,11 +547,13 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
     const isColor = (printConfig.colorMode || '').toUpperCase() === 'COLOR';
     const isDuplex = (printConfig.printSide || '').toUpperCase() === 'DOUBLE';
     const orientation = (printConfig.orientation || 'AUTO').toUpperCase();
+    const rawPageRange = (printConfig.pageRange || 'all').toString().replace(/\\s+/g, '');
+    const hasSpecificPages = rawPageRange && rawPageRange.toLowerCase() !== 'all' && /^([0-9,\\-]+|odd|even)$/i.test(rawPageRange);
     const cleanPrinter = (printerName || '').trim();
     const ext = path.extname(filePath).toLowerCase();
     const isImage = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp'].includes(ext);
 
-    console.log('[PRINT] Spooling: "' + (cleanPrinter || 'DEFAULT') + '" (Copies: ' + copies + ', Mode: ' + (isColor ? 'COLOR' : 'BW') + ', Duplex: ' + (isDuplex ? 'DOUBLE' : 'SINGLE') + ', Orientation: ' + orientation + ')');
+    console.log('[PRINT] Spooling: "' + (cleanPrinter || 'DEFAULT') + '" (Copies: ' + copies + ', Mode: ' + (isColor ? 'COLOR' : 'BW') + ', Duplex: ' + (isDuplex ? 'DOUBLE' : 'SINGLE') + ', Orientation: ' + orientation + ', Pages: ' + (hasSpecificPages ? rawPageRange : 'ALL') + ')');
 
     if (process.platform === 'win32') {
       const absolutePath = path.resolve(filePath);
@@ -601,7 +607,8 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
       const sumatraPath = path.join(__dirname, 'SumatraPDF.exe');
       if (fs.existsSync(sumatraPath)) {
         const orientSetting = orientation === 'LANDSCAPE' ? ',landscape' : orientation === 'PORTRAIT' ? ',portrait' : '';
-        const settings = 'copies=' + copies + ',' + (isColor ? 'color' : 'monochrome') + ',' + (isDuplex ? 'duplex' : 'simplex') + orientSetting;
+        const pageRangeSetting = hasSpecificPages ? ',' + rawPageRange.toLowerCase() : '';
+        const settings = 'copies=' + copies + ',' + (isColor ? 'color' : 'monochrome') + ',' + (isDuplex ? 'duplex' : 'simplex') + orientSetting + pageRangeSetting;
         const cmd = cleanPrinter
           ? '"' + sumatraPath + '" -print-to "' + cleanPrinter + '" -print-settings "' + settings + '" -silent "' + absolutePath + '"'
           : '"' + sumatraPath + '" -print-to-default -print-settings "' + settings + '" -silent "' + absolutePath + '"';
@@ -622,9 +629,10 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
       exec(psPrint, { windowsHide: true }, () => resolve(true));
     } else {
       const lpOrient = orientation === 'LANDSCAPE' ? ' -o landscape' : orientation === 'PORTRAIT' ? ' -o portrait' : '';
+      const lpPages = hasSpecificPages && /^[0-9,\\-]+$/.test(rawPageRange) ? ' -P "' + rawPageRange + '"' : '';
       const lpCommand = cleanPrinter
-        ? 'lp -d "' + cleanPrinter + '" -n ' + copies + lpOrient + ' "' + filePath + '"'
-        : 'lp -n ' + copies + lpOrient + ' "' + filePath + '"';
+        ? 'lp -d "' + cleanPrinter + '" -n ' + copies + lpOrient + lpPages + ' "' + filePath + '"'
+        : 'lp -n ' + copies + lpOrient + lpPages + ' "' + filePath + '"';
       exec(lpCommand, () => resolve(true));
     }
   });

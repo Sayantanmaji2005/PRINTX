@@ -112,9 +112,15 @@ export default function DocumentUploadAndPrintFlowPage() {
   const [copies, setCopies] = useState(1);
   const [paperGsm, setPaperGsm] = useState('75');
   const [pagesPerSheet, setPagesPerSheet] = useState<1 | 2 | 4 | 6 | 9>(1);
-  const [pageRangeMode, setPageRangeMode] = useState<'ALL' | 'CUSTOM' | 'ODD' | 'EVEN'>('ALL');
+  const [pageRangeMode, setPageRangeMode] = useState<'ALL' | 'CURRENT' | 'CUSTOM'>('ALL');
+  const [pageSubset, setPageSubset] = useState<'ALL' | 'ODD' | 'EVEN'>('ALL');
+  const [reversePages, setReversePages] = useState(false);
+  const [showMorePageOptions, setShowMorePageOptions] = useState(false);
   const [customRangeString, setCustomRangeString] = useState('');
-  const [scaling, setScaling] = useState<'FIT' | 'ACTUAL'>('FIT');
+  const [handlingMode, setHandlingMode] = useState<'SIZE' | 'MULTIPLE'>('SIZE');
+  const [scaling, setScaling] = useState<'FIT' | 'ACTUAL' | 'SHRINK' | 'CUSTOM'>('FIT');
+  const [customScalePercent, setCustomScalePercent] = useState(100);
+  const [chooseSourceByPdfSize, setChooseSourceByPdfSize] = useState(true);
   const [margins, setMargins] = useState<'NORMAL' | 'NARROW' | 'NONE'>('NORMAL');
   const [collation, setCollation] = useState(true);
 
@@ -300,44 +306,105 @@ export default function DocumentUploadAndPrintFlowPage() {
     }
   }, [processedDoc]);
 
-  // Apply Page Selection Filtering (Odd/Even/Range)
-  useEffect(() => {
-    if (pagesList.length === 0) return;
-
-    if (pageRangeMode === 'ALL') {
-      setPagesList((prev) => prev.map((p) => ({ ...p, selected: true })));
-    } else if (pageRangeMode === 'ODD') {
-      setPagesList((prev) => prev.map((p) => ({ ...p, selected: p.originalPageNumber % 2 !== 0 })));
-    } else if (pageRangeMode === 'EVEN') {
-      setPagesList((prev) => prev.map((p) => ({ ...p, selected: p.originalPageNumber % 2 === 0 })));
-    } else if (pageRangeMode === 'CUSTOM' && customRangeString.trim()) {
-      const included = parseRangeString(customRangeString, pagesList.length);
-      setPagesList((prev) => prev.map((p) => ({ ...p, selected: included.has(p.originalPageNumber) })));
-    }
-  }, [pageRangeMode, customRangeString]);
-
-  // Helper function to parse ranges like "1-5, 8, 10-12"
-  const parseRangeString = (str: string, total: number): Set<number> => {
+  // Helper function to parse ranges like "1-5, 8, 10-12" accurately
+  const parseRangeString = (str: string, total: number): { set: Set<number>; hasInvalid: boolean } => {
     const set = new Set<number>();
+    let hasInvalid = false;
     const parts = str.split(',');
     for (const part of parts) {
       const trimmed = part.trim();
+      if (!trimmed) continue;
       if (trimmed.includes('-')) {
-        const [start, end] = trimmed.split('-').map(Number);
-        if (!isNaN(start) && !isNaN(end)) {
-          for (let i = Math.max(1, start); i <= Math.min(total, end); i++) {
-            set.add(i);
-          }
+        const dashParts = trimmed.split('-').map((s) => s.trim());
+        if (dashParts.length !== 2 || !dashParts[0] || !dashParts[1]) {
+          hasInvalid = true;
+          continue;
+        }
+        const a = Number(dashParts[0]);
+        const b = Number(dashParts[1]);
+        if (!Number.isInteger(a) || !Number.isInteger(b) || a < 1 || b < 1) {
+          hasInvalid = true;
+          continue;
+        }
+        const start = Math.min(a, b);
+        const end = Math.max(a, b);
+        if (start > total) {
+          hasInvalid = true;
+        }
+        for (let i = Math.max(1, start); i <= Math.min(total, end); i++) {
+          set.add(i);
         }
       } else {
         const num = Number(trimmed);
-        if (!isNaN(num) && num >= 1 && num <= total) {
+        if (!Number.isInteger(num) || num < 1 || num > total) {
+          hasInvalid = true;
+        } else {
           set.add(num);
         }
       }
     }
-    return set;
+    return { set, hasInvalid };
   };
+
+  // Helper function to compress selected page numbers into canonical range string e.g. [1,2,3,5] -> "1-3,5"
+  const formatPageNumbersToRange = (nums: number[], total: number): string => {
+    const unique = Array.from(new Set(nums.filter((n) => n >= 1 && n <= total))).sort((a, b) => a - b);
+    if (unique.length === 0) return '';
+    if (unique.length === total && unique[0] === 1 && unique[unique.length - 1] === total) {
+      return 'all';
+    }
+    const ranges: string[] = [];
+    let start = unique[0];
+    let end = unique[0];
+    for (let i = 1; i < unique.length; i++) {
+      if (unique[i] === end + 1) {
+        end = unique[i];
+      } else {
+        ranges.push(start === end ? `${start}` : `${start}-${end}`);
+        start = unique[i];
+        end = unique[i];
+      }
+    }
+    ranges.push(start === end ? `${start}` : `${start}-${end}`);
+    return ranges.join(',');
+  };
+
+  // Synchronize Page Selection (All / Current / Custom Range + Odd/Even Subset)
+  useEffect(() => {
+    if (pagesList.length === 0) return;
+
+    if (pageRangeMode === 'ALL') {
+      setPagesList((prev) =>
+        prev.map((p) => {
+          const matchesSubset =
+            pageSubset === 'ALL' ||
+            (pageSubset === 'ODD' && p.originalPageNumber % 2 !== 0) ||
+            (pageSubset === 'EVEN' && p.originalPageNumber % 2 === 0);
+          return { ...p, selected: matchesSubset };
+        })
+      );
+    } else if (pageRangeMode === 'CURRENT') {
+      const currentTarget = pagesList[activePageIndex]?.originalPageNumber || activePageIndex + 1;
+      setPagesList((prev) =>
+        prev.map((p) => ({
+          ...p,
+          selected: p.originalPageNumber === currentTarget,
+        }))
+      );
+    } else if (pageRangeMode === 'CUSTOM') {
+      const { set } = parseRangeString(customRangeString, pagesList.length);
+      setPagesList((prev) =>
+        prev.map((p) => {
+          const inRange = customRangeString.trim() ? set.has(p.originalPageNumber) : false;
+          const matchesSubset =
+            pageSubset === 'ALL' ||
+            (pageSubset === 'ODD' && p.originalPageNumber % 2 !== 0) ||
+            (pageSubset === 'EVEN' && p.originalPageNumber % 2 === 0);
+          return { ...p, selected: inRange && matchesSubset };
+        })
+      );
+    }
+  }, [pageRangeMode, pageSubset, customRangeString, activePageIndex, pagesList.length]);
 
   // Page Operations
   const handleRotatePage = (index: number) => {
@@ -383,11 +450,20 @@ export default function DocumentUploadAndPrintFlowPage() {
   };
 
   const handleTogglePageSelect = (index: number) => {
-    setPagesList((prev) => {
-      const updated = [...prev];
-      updated[index].selected = !updated[index].selected;
-      return updated;
-    });
+    const updated = pagesList.map((p, idx) =>
+      idx === index ? { ...p, selected: !p.selected } : p
+    );
+    setPagesList(updated);
+    const selectedNums = updated.filter((p) => p.selected).map((p) => p.originalPageNumber);
+    const canonical = formatPageNumbersToRange(selectedNums, updated.length);
+    setPageSubset('ALL');
+    if (canonical === 'all') {
+      setPageRangeMode('ALL');
+      setCustomRangeString(`1-${updated.length}`);
+    } else {
+      setPageRangeMode('CUSTOM');
+      setCustomRangeString(canonical);
+    }
   };
 
   // Smart Live Price Calculation Engine
@@ -755,12 +831,30 @@ export default function DocumentUploadAndPrintFlowPage() {
     setShowReturnedBanner(false);
     setPagesList([]);
     setOrientation('AUTO');
+    setPageRangeMode('ALL');
+    setPageSubset('ALL');
+    setReversePages(false);
+    setCustomRangeString('');
+    setScaling('FIT');
+    setCustomScalePercent(100);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
+  // Canonical Selected Pages & Range Computation
+  const selectedPageNumbers = useMemo(
+    () => pagesList.filter((p) => p.selected).map((p) => p.originalPageNumber),
+    [pagesList]
+  );
+
+  const canonicalPageRange = useMemo(() => {
+    if (pagesList.length === 0) return 'all';
+    const range = formatPageNumbersToRange(selectedPageNumbers, pagesList.length);
+    return range || 'all';
+  }, [selectedPageNumbers, pagesList.length]);
+
   // Step 2 -> Step 3: Create Order & Proceed to UPI
   const handleProceedToPayment = async () => {
-    if (!shop || !processedDoc || !sessionId) return;
+    if (!shop || !processedDoc || !sessionId || selectedPageNumbers.length === 0) return;
 
     try {
       setCreatingOrder(true);
@@ -772,6 +866,23 @@ export default function DocumentUploadAndPrintFlowPage() {
         : 'A4';
       const safePrintSide = printSide === 'DOUBLE' ? 'DOUBLE' : 'SINGLE';
 
+      const scaleNote =
+        scaling === 'CUSTOM'
+          ? `Scale:${customScalePercent}%`
+          : scaling === 'ACTUAL'
+          ? 'ActualSize'
+          : scaling === 'SHRINK'
+          ? 'ShrinkFit'
+          : 'Fit';
+      const extraFlags = [
+        `Paper:${paperGsm}GSM`,
+        scaleNote,
+        pagesPerSheet > 1 ? `NUp:${pagesPerSheet}` : null,
+        reversePages ? 'Reverse' : null,
+      ]
+        .filter(Boolean)
+        .join(' | ');
+
       const newOrder = await createOrder({
         shopId: shop.id,
         customerSessionId: sessionId,
@@ -781,8 +892,8 @@ export default function DocumentUploadAndPrintFlowPage() {
         printSide: safePrintSide,
         orientation,
         copies,
-        pageRange: pageRangeMode === 'ALL' ? 'all' : customRangeString || 'selected',
-        notes: customNotes.trim() ? `${customNotes.trim()} | Paper: ${paperGsm}GSM` : `Paper: ${paperGsm}GSM`,
+        pageRange: canonicalPageRange,
+        notes: customNotes.trim() ? `${customNotes.trim()} | ${extraFlags}` : extraFlags,
         clientTotal: priceCalculation.grandTotal,
       });
 
@@ -843,6 +954,29 @@ export default function DocumentUploadAndPrintFlowPage() {
         ? 'LANDSCAPE'
         : 'PORTRAIT'
       : orientation;
+
+  const paperDimensionsInches = useMemo(() => {
+    const baseDims: Record<string, [number, number]> = {
+      A4: [8.27, 11.69],
+      A3: [11.69, 16.54],
+      A5: [5.83, 8.27],
+      LETTER: [8.5, 11.0],
+      LEGAL: [8.5, 14.0],
+    };
+    const [w, h] = baseDims[paperSize] || baseDims.A4;
+    return effectiveOrientation === 'LANDSCAPE'
+      ? `${h.toFixed(2)} × ${w.toFixed(2)} Inches`
+      : `${w.toFixed(2)} × ${h.toFixed(2)} Inches`;
+  }, [paperSize, effectiveOrientation]);
+
+  const effectiveDisplayScale =
+    scaling === 'CUSTOM'
+      ? customScalePercent
+      : scaling === 'ACTUAL'
+      ? 100
+      : scaling === 'SHRINK'
+      ? 95
+      : 97;
 
   const isImage = Boolean(
     file?.type?.startsWith('image/') ||
@@ -1111,32 +1245,13 @@ export default function DocumentUploadAndPrintFlowPage() {
               <div className="lg:col-span-3 bg-white p-4 rounded-3xl border-2 border-slate-900 shadow-neo flex flex-col max-h-[640px]">
                 <div className="flex items-center justify-between pb-3 border-b-2 border-slate-900 mb-3">
                   <span className="text-xs font-black text-slate-950 font-outfit">
-                    Pages ({pagesList.filter((p) => p.selected).length}/{pagesList.length})
+                    Pages ({selectedPageNumbers.length}/{pagesList.length})
                   </span>
 
-                  <select
-                    value={pageRangeMode}
-                    onChange={(e) => setPageRangeMode(e.target.value as any)}
-                    className="px-2 py-1 text-[11px] rounded-lg bg-slate-50 border-2 border-slate-900 text-slate-950 font-black shadow-neo-sm"
-                  >
-                    <option value="ALL">All Pages</option>
-                    <option value="ODD">Odd Only</option>
-                    <option value="EVEN">Even Only</option>
-                    <option value="CUSTOM">Custom Range</option>
-                  </select>
+                  <span className="px-2 py-0.5 text-[10px] rounded-lg bg-blue-100 border border-slate-900 text-slate-950 font-mono font-black shadow-neo-sm">
+                    {canonicalPageRange === 'all' ? 'All Pages' : `Pages: ${canonicalPageRange}`}
+                  </span>
                 </div>
-
-                {pageRangeMode === 'CUSTOM' && (
-                  <div className="mb-3">
-                    <input
-                      type="text"
-                      placeholder="e.g. 1-5, 8, 10-12"
-                      value={customRangeString}
-                      onChange={(e) => setCustomRangeString(e.target.value)}
-                      className="w-full px-3 py-1.5 text-xs bg-white border-2 border-slate-900 rounded-xl text-slate-950 font-mono font-bold shadow-neo-sm"
-                    />
-                  </div>
-                )}
 
                 {/* Thumbnails Scrollable List */}
                 <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
@@ -1263,17 +1378,22 @@ export default function DocumentUploadAndPrintFlowPage() {
                   </div>
                 </div>
 
-                {/* Document View Canvas Area */}
-                <div className="flex-1 my-4 flex items-center justify-center p-3 sm:p-4 bg-slate-100 rounded-2xl overflow-hidden relative min-h-[380px] max-h-[460px] border-2 border-slate-900 shadow-inner">
+                {/* Document View Canvas Area with Scale & Exact Inches Header */}
+                <div className="mt-3 px-2 flex items-center justify-between text-[11px] font-bold text-slate-700 font-mono">
+                  <span>Scale: <strong className="text-slate-950">{effectiveDisplayScale}%</strong></span>
+                  <span className="text-slate-950 font-black">{paperDimensionsInches}</span>
+                </div>
+
+                <div className="flex-1 my-2 flex items-center justify-center p-3 sm:p-4 bg-slate-100 rounded-2xl overflow-hidden relative min-h-[380px] max-h-[460px] border-2 border-slate-900 shadow-inner">
                   <div
                     className={`bg-white rounded-xl shadow-neo-lg border-2 border-slate-900 transition-all duration-200 flex flex-col justify-between relative overflow-hidden ${
                       colorMode === 'BW' ? 'grayscale contrast-125' : ''
-                    }`}
+                    } ${!activePage?.selected ? 'opacity-50 ring-2 ring-amber-400' : ''}`}
                     style={{
                       width: effectiveOrientation === 'LANDSCAPE' ? '94%' : '75%',
                       maxWidth: effectiveOrientation === 'LANDSCAPE' ? '460px' : '320px',
                       height: effectiveOrientation === 'LANDSCAPE' ? '265px' : '380px',
-                      transform: `scale(${zoomLevel / 100}) rotate(${activePage?.rotation || 0}deg)`,
+                      transform: `scale(${(zoomLevel / 100) * (effectiveDisplayScale / 100)}) rotate(${activePage?.rotation || 0}deg)`,
                       transformOrigin: 'center center',
                     }}
                   >
@@ -1450,97 +1570,19 @@ export default function DocumentUploadAndPrintFlowPage() {
                   </div>
                 </div>
 
-                {/* 2. Paper Dimensions, Orientation & GSM Weight */}
+                {/* 2. Pages to Print (Adobe Acrobat-Grade Accurate Range Selector) */}
                 <div className="p-3.5 rounded-2xl bg-slate-50 border-2 border-slate-900 shadow-neo-sm space-y-3">
-                  <div className="text-[11px] font-black text-slate-950 uppercase tracking-wider flex items-center gap-1.5">
-                    <FileText className="w-3.5 h-3.5 text-slate-950 stroke-[2.2]" />
-                    <span>2. Paper Size &amp; Orientation</span>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-black text-slate-900 mb-1.5">Page Orientation</label>
-                    <div className="grid grid-cols-3 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setOrientation('PORTRAIT')}
-                        className={`p-2 rounded-xl border-2 text-center transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
-                          orientation === 'PORTRAIT'
-                            ? 'border-slate-900 bg-slate-950 text-white shadow-neo font-black'
-                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-100 shadow-neo-sm font-bold'
-                        }`}
-                      >
-                        <span className="w-3.5 h-5 rounded-[3px] border-2 border-current inline-block" />
-                        <span className="text-[11px] leading-none">Portrait</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setOrientation('LANDSCAPE')}
-                        className={`p-2 rounded-xl border-2 text-center transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
-                          orientation === 'LANDSCAPE'
-                            ? 'border-slate-900 bg-brand-600 text-white shadow-neo font-black'
-                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-100 shadow-neo-sm font-bold'
-                        }`}
-                      >
-                        <span className="w-5 h-3.5 rounded-[3px] border-2 border-current inline-block my-[3px]" />
-                        <span className="text-[11px] leading-none">Landscape</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setOrientation('AUTO')}
-                        className={`p-2 rounded-xl border-2 text-center transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
-                          orientation === 'AUTO'
-                            ? 'border-slate-900 bg-amber-300 text-slate-950 shadow-neo font-black'
-                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-100 shadow-neo-sm font-bold'
-                        }`}
-                      >
-                        <Maximize2 className="w-4 h-4 stroke-[2.2]" />
-                        <span className="text-[11px] leading-none">Auto</span>
-                      </button>
+                  <div className="flex items-center justify-between">
+                    <div className="text-[11px] font-black text-slate-950 uppercase tracking-wider flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-slate-950 stroke-[2.2]" />
+                      <span>2. Pages to Print &amp; Copies</span>
                     </div>
+                    <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-emerald-200 border border-slate-900 text-slate-950">
+                      {selectedPageNumbers.length} / {pagesList.length} selected
+                    </span>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] font-black text-slate-900 mb-1">Paper Size</label>
-                      <select
-                        value={paperSize}
-                        onChange={(e) => setPaperSize(e.target.value)}
-                        className="w-full px-2.5 py-2 rounded-xl bg-white border-2 border-slate-900 text-xs font-bold text-slate-950 shadow-neo-sm"
-                      >
-                        <option value="A4">A4 (210 × 297 mm)</option>
-                        <option value="A3">A3 (297 × 420 mm)</option>
-                        <option value="A5">A5 (148 × 210 mm)</option>
-                        <option value="LEGAL">Legal (8.5 × 14 in)</option>
-                        <option value="LETTER">Letter (8.5 × 11 in)</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-black text-slate-900 mb-1">Quality GSM</label>
-                      <select
-                        value={paperGsm}
-                        onChange={(e) => setPaperGsm(e.target.value)}
-                        className="w-full px-2.5 py-2 rounded-xl bg-white border-2 border-slate-900 text-xs font-bold text-slate-950 shadow-neo-sm"
-                      >
-                        <option value="75">75 GSM Standard</option>
-                        <option value="80">80 GSM Bond (+₹1)</option>
-                        <option value="100">100 GSM Bond (+₹2)</option>
-                        <option value="glossy">Glossy Photo (+₹10)</option>
-                        <option value="matte">Matte Paper (+₹8)</option>
-                      </select>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 3. Copies, Range & Layout */}
-                <div className="p-3.5 rounded-2xl bg-slate-50 border-2 border-slate-900 shadow-neo-sm space-y-3">
-                  <div className="text-[11px] font-black text-slate-950 uppercase tracking-wider flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5 text-slate-950 stroke-[2.2]" />
-                    <span>3. Copies & Page Range</span>
-                  </div>
-
+                  {/* Copies Row */}
                   <div>
                     <label className="block text-[11px] font-black text-slate-900 mb-1">Copies</label>
                     <div className="flex items-center gap-2">
@@ -1584,46 +1626,325 @@ export default function DocumentUploadAndPrintFlowPage() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] font-black text-slate-900 mb-1">Page Range</label>
-                      <select
-                        value={pageRangeMode}
-                        onChange={(e) => setPageRangeMode(e.target.value as any)}
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border-2 border-slate-900 text-xs font-bold text-slate-950 shadow-neo-sm"
-                      >
-                        <option value="ALL">All Pages ({pagesList.length})</option>
-                        <option value="CUSTOM">Custom Range</option>
-                        <option value="ODD">Odd Pages Only</option>
-                        <option value="EVEN">Even Pages Only</option>
-                      </select>
+                  {/* Pages to Print Radio Group: All | Current | Pages [1 - N] */}
+                  <div className="p-3 rounded-xl bg-white border-2 border-slate-900 shadow-neo-sm space-y-2.5">
+                    <div className="flex items-center flex-wrap gap-3 text-xs font-black text-slate-950">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="pagesToPrint"
+                          checked={pageRangeMode === 'ALL'}
+                          onChange={() => setPageRangeMode('ALL')}
+                          className="w-4 h-4 accent-slate-950 cursor-pointer"
+                        />
+                        <span>All</span>
+                      </label>
+
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="pagesToPrint"
+                          checked={pageRangeMode === 'CURRENT'}
+                          onChange={() => {
+                            setPageRangeMode('CURRENT');
+                            setPageSubset('ALL');
+                          }}
+                          className="w-4 h-4 accent-slate-950 cursor-pointer"
+                        />
+                        <span>Current (P.{activePageIndex + 1})</span>
+                      </label>
+
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="pagesToPrint"
+                          checked={pageRangeMode === 'CUSTOM'}
+                          onChange={() => {
+                            setPageRangeMode('CUSTOM');
+                            if (!customRangeString.trim()) {
+                              setCustomRangeString(`1-${pagesList.length}`);
+                            }
+                          }}
+                          className="w-4 h-4 accent-slate-950 cursor-pointer"
+                        />
+                        <span>Pages</span>
+                      </label>
+
+                      <input
+                        type="text"
+                        placeholder={`1-${pagesList.length} (e.g. 1-3, 5)`}
+                        value={pageRangeMode === 'CUSTOM' ? customRangeString : pageRangeMode === 'CURRENT' ? `${activePageIndex + 1}` : `1-${pagesList.length}`}
+                        onFocus={() => {
+                          if (pageRangeMode !== 'CUSTOM') {
+                            setPageRangeMode('CUSTOM');
+                            if (!customRangeString.trim()) {
+                              setCustomRangeString(`1-${pagesList.length}`);
+                            }
+                          }
+                        }}
+                        onChange={(e) => {
+                          setPageRangeMode('CUSTOM');
+                          setCustomRangeString(e.target.value);
+                        }}
+                        className="flex-1 min-w-[110px] px-2.5 py-1 text-xs bg-slate-50 border-2 border-slate-900 rounded-lg text-slate-950 font-mono font-black focus:bg-white focus:outline-none"
+                      />
                     </div>
 
+                    {selectedPageNumbers.length === 0 && (
+                      <div className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-300 px-2.5 py-1 rounded-lg">
+                        Enter a valid page number or range between 1 and {pagesList.length} (e.g. 1-2 or 1,3).
+                      </div>
+                    )}
+
+                    {/* Expandable More Options (Subset: Odd/Even/All + Reverse) */}
                     <div>
-                      <label className="block text-[11px] font-black text-slate-900 mb-1">Pages Per Sheet</label>
+                      <button
+                        type="button"
+                        onClick={() => setShowMorePageOptions((s) => !s)}
+                        className="text-[11px] font-black text-brand-700 hover:text-brand-900 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {showMorePageOptions ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                        <span>More Options (Odd / Even / Reverse)</span>
+                      </button>
+
+                      {showMorePageOptions && (
+                        <div className="mt-2 pt-2 border-t border-slate-200 space-y-2">
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {[
+                              { id: 'ALL', label: 'All in Range' },
+                              { id: 'ODD', label: 'Odd Only' },
+                              { id: 'EVEN', label: 'Even Only' },
+                            ].map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                disabled={pageRangeMode === 'CURRENT'}
+                                onClick={() => setPageSubset(opt.id as any)}
+                                className={`py-1.5 px-2 rounded-lg text-[10px] font-black border-2 border-slate-900 transition-all cursor-pointer disabled:opacity-40 ${
+                                  pageSubset === opt.id
+                                    ? 'bg-slate-950 text-white'
+                                    : 'bg-slate-50 text-slate-950 hover:bg-slate-100'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <label className="inline-flex items-center gap-2 text-[11px] font-bold text-slate-800 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={reversePages}
+                              onChange={(e) => setReversePages(e.target.checked)}
+                              className="w-3.5 h-3.5 accent-slate-950 cursor-pointer"
+                            />
+                            <span>Reverse pages order</span>
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. Page Sizing & Handling + Orientation (Acrobat Style) */}
+                <div className="p-3.5 rounded-2xl bg-slate-50 border-2 border-slate-900 shadow-neo-sm space-y-3">
+                  <div className="text-[11px] font-black text-slate-950 uppercase tracking-wider flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5 text-slate-950 stroke-[2.2]" />
+                    <span>3. Page Sizing, Orientation &amp; Paper</span>
+                  </div>
+
+                  {/* Size | Multiple Handling Switcher */}
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-white border-2 border-slate-900 shadow-neo-sm">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHandlingMode('SIZE');
+                        setPagesPerSheet(1);
+                      }}
+                      className={`py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                        handlingMode === 'SIZE' ? 'bg-slate-950 text-white' : 'text-slate-950 hover:bg-slate-100'
+                      }`}
+                    >
+                      Size
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHandlingMode('MULTIPLE');
+                        if (pagesPerSheet === 1) setPagesPerSheet(2);
+                      }}
+                      className={`py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                        handlingMode === 'MULTIPLE' ? 'bg-slate-950 text-white' : 'text-slate-950 hover:bg-slate-100'
+                      }`}
+                    >
+                      Multiple (N-Up)
+                    </button>
+                  </div>
+
+                  {handlingMode === 'SIZE' ? (
+                    <div className="p-3 rounded-xl bg-white border-2 border-slate-900 shadow-neo-sm space-y-2 text-xs font-bold text-slate-900">
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="radio"
+                            name="sizingMode"
+                            checked={scaling === 'FIT'}
+                            onChange={() => setScaling('FIT')}
+                            className="w-4 h-4 accent-slate-950 cursor-pointer"
+                          />
+                          <span>Fit</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="radio"
+                            name="sizingMode"
+                            checked={scaling === 'ACTUAL'}
+                            onChange={() => setScaling('ACTUAL')}
+                            className="w-4 h-4 accent-slate-950 cursor-pointer"
+                          />
+                          <span>Actual size</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="radio"
+                            name="sizingMode"
+                            checked={scaling === 'SHRINK'}
+                            onChange={() => setScaling('SHRINK')}
+                            className="w-4 h-4 accent-slate-950 cursor-pointer"
+                          />
+                          <span>Shrink oversized</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="radio"
+                            name="sizingMode"
+                            checked={scaling === 'CUSTOM'}
+                            onChange={() => setScaling('CUSTOM')}
+                            className="w-4 h-4 accent-slate-950 cursor-pointer"
+                          />
+                          <span>Custom Scale</span>
+                        </label>
+                      </div>
+
+                      {scaling === 'CUSTOM' && (
+                        <div className="flex items-center gap-2 pt-1">
+                          <span className="text-[11px] font-black text-slate-700">Scale %:</span>
+                          <input
+                            type="number"
+                            min={25}
+                            max={200}
+                            value={customScalePercent}
+                            onChange={(e) => setCustomScalePercent(Math.max(25, Math.min(200, Number(e.target.value) || 100)))}
+                            className="w-20 px-2.5 py-1 bg-slate-50 border-2 border-slate-900 rounded-lg text-xs font-black text-center"
+                          />
+                          <span className="text-[11px] font-bold text-slate-600">%</span>
+                        </div>
+                      )}
+
+                      <label className="flex items-center gap-2 pt-1.5 border-t border-slate-200 text-[11px] font-bold text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={chooseSourceByPdfSize}
+                          onChange={(e) => setChooseSourceByPdfSize(e.target.checked)}
+                          className="w-3.5 h-3.5 accent-slate-950 cursor-pointer"
+                        />
+                        <span>Choose paper source by PDF page size</span>
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-white border-2 border-slate-900 shadow-neo-sm space-y-2">
+                      <label className="block text-[11px] font-black text-slate-900">Pages Per Sheet</label>
                       <select
                         value={pagesPerSheet}
                         onChange={(e) => setPagesPerSheet(Number(e.target.value) as any)}
-                        className="w-full px-2.5 py-1.5 rounded-xl bg-white border-2 border-slate-900 text-xs font-bold text-slate-950 shadow-neo-sm"
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-slate-50 border-2 border-slate-900 text-xs font-bold text-slate-950"
                       >
                         <option value={1}>1 Page / Sheet</option>
                         <option value={2}>2 Pages (Side-by-side)</option>
                         <option value={4}>4 Pages (Compact)</option>
+                        <option value={6}>6 Pages / Sheet</option>
+                        <option value={9}>9 Pages / Sheet</option>
                       </select>
+                    </div>
+                  )}
+
+                  {/* Orientation Selector: Auto | Portrait | Landscape */}
+                  <div>
+                    <label className="block text-[11px] font-black text-slate-900 mb-1.5">Orientation</label>
+                    <div className="grid grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setOrientation('AUTO')}
+                        className={`p-2 rounded-xl border-2 text-center transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                          orientation === 'AUTO'
+                            ? 'border-slate-900 bg-amber-300 text-slate-950 shadow-neo font-black'
+                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-100 shadow-neo-sm font-bold'
+                        }`}
+                      >
+                        <Maximize2 className="w-4 h-4 stroke-[2.2]" />
+                        <span className="text-[11px] leading-none">Auto</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setOrientation('PORTRAIT')}
+                        className={`p-2 rounded-xl border-2 text-center transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                          orientation === 'PORTRAIT'
+                            ? 'border-slate-900 bg-slate-950 text-white shadow-neo font-black'
+                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-100 shadow-neo-sm font-bold'
+                        }`}
+                      >
+                        <span className="w-3.5 h-5 rounded-[3px] border-2 border-current inline-block" />
+                        <span className="text-[11px] leading-none">Portrait</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setOrientation('LANDSCAPE')}
+                        className={`p-2 rounded-xl border-2 text-center transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                          orientation === 'LANDSCAPE'
+                            ? 'border-slate-900 bg-brand-600 text-white shadow-neo font-black'
+                            : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-100 shadow-neo-sm font-bold'
+                        }`}
+                      >
+                        <span className="w-5 h-3.5 rounded-[3px] border-2 border-current inline-block my-[3px]" />
+                        <span className="text-[11px] leading-none">Landscape</span>
+                      </button>
                     </div>
                   </div>
 
-                  {pageRangeMode === 'CUSTOM' && (
+                  {/* Paper Size & Quality GSM */}
+                  <div className="grid grid-cols-2 gap-2.5">
                     <div>
-                      <input
-                        type="text"
-                        placeholder="e.g. 1-5, 8, 11-14"
-                        value={customRangeString}
-                        onChange={(e) => setCustomRangeString(e.target.value)}
-                        className="w-full px-3 py-1.5 text-xs bg-white border-2 border-slate-900 rounded-xl text-slate-950 font-bold placeholder-slate-400 shadow-neo-sm"
-                      />
+                      <label className="block text-[11px] font-black text-slate-900 mb-1">Paper Size</label>
+                      <select
+                        value={paperSize}
+                        onChange={(e) => setPaperSize(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-xl bg-white border-2 border-slate-900 text-xs font-bold text-slate-950 shadow-neo-sm"
+                      >
+                        <option value="A4">A4 (210 × 297 mm)</option>
+                        <option value="A3">A3 (297 × 420 mm)</option>
+                        <option value="A5">A5 (148 × 210 mm)</option>
+                        <option value="LEGAL">Legal (8.5 × 14 in)</option>
+                        <option value="LETTER">Letter (8.5 × 11 in)</option>
+                      </select>
                     </div>
-                  )}
+
+                    <div>
+                      <label className="block text-[11px] font-black text-slate-900 mb-1">Quality GSM</label>
+                      <select
+                        value={paperGsm}
+                        onChange={(e) => setPaperGsm(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-xl bg-white border-2 border-slate-900 text-xs font-bold text-slate-950 shadow-neo-sm"
+                      >
+                        <option value="75">75 GSM Standard</option>
+                        <option value="80">80 GSM Bond (+₹1)</option>
+                        <option value="100">100 GSM Bond (+₹2)</option>
+                        <option value="glossy">Glossy Photo (+₹10)</option>
+                        <option value="matte">Matte Paper (+₹8)</option>
+                      </select>
+                    </div>
+                  </div>
                 </div>
 
                 {/* 4. Print Note (Optional) */}
@@ -1773,6 +2094,12 @@ export default function DocumentUploadAndPrintFlowPage() {
                       <span className="text-slate-500 font-bold">Print Format:</span>
                       <span className="font-black text-slate-950">
                         {paperSize} • {colorMode === 'COLOR' ? 'Full Color' : 'B&W'} • {effectiveOrientation === 'LANDSCAPE' ? 'Landscape' : 'Portrait'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-500 font-bold">Pages to Print:</span>
+                      <span className="font-mono font-black text-slate-950">
+                        {canonicalPageRange === 'all' ? `All (1-${pagesList.length})` : canonicalPageRange} ({selectedPageNumbers.length} pgs × {copies})
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-[11px]">

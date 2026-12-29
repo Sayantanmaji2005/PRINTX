@@ -204,11 +204,13 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
     const isColor = (printConfig.colorMode || '').toUpperCase() === 'COLOR';
     const isDuplex = (printConfig.printSide || '').toUpperCase() === 'DOUBLE';
     const orientation = (printConfig.orientation || 'AUTO').toUpperCase();
+    const rawPageRange = (printConfig.pageRange || 'all').toString().replace(/\s+/g, '');
+    const hasSpecificPages = rawPageRange && rawPageRange.toLowerCase() !== 'all' && /^([0-9,\-]+|odd|even)$/i.test(rawPageRange);
     const cleanPrinter = (printerName || '').trim();
     const ext = path.extname(filePath).toLowerCase();
     const isImage = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp'].includes(ext);
 
-    console.log(`🖨️ Spooling to printer: "${cleanPrinter || 'DEFAULT'}" (Copies: ${copies}, Mode: ${isColor ? 'COLOR' : 'BW'}, Duplex: ${isDuplex ? 'DOUBLE' : 'SINGLE'}, Orientation: ${orientation})`);
+    console.log(`🖨️ Spooling to printer: "${cleanPrinter || 'DEFAULT'}" (Copies: ${copies}, Mode: ${isColor ? 'COLOR' : 'BW'}, Duplex: ${isDuplex ? 'DOUBLE' : 'SINGLE'}, Orientation: ${orientation}, Pages: ${hasSpecificPages ? rawPageRange : 'ALL'})`);
 
     if (process.platform === 'win32') {
       const absolutePath = path.resolve(filePath);
@@ -267,7 +269,8 @@ if ($script:img) {
       const sumatraPath = path.join(__dirname, 'SumatraPDF.exe');
       if (fs.existsSync(sumatraPath)) {
         const orientSetting = orientation === 'LANDSCAPE' ? ',landscape' : orientation === 'PORTRAIT' ? ',portrait' : '';
-        const settings = `copies=${copies},${isColor ? 'color' : 'monochrome'},${isDuplex ? 'duplex' : 'simplex'}${orientSetting}`;
+        const pageRangeSetting = hasSpecificPages ? `,${rawPageRange.toLowerCase()}` : '';
+        const settings = `copies=${copies},${isColor ? 'color' : 'monochrome'},${isDuplex ? 'duplex' : 'simplex'}${orientSetting}${pageRangeSetting}`;
         const cmd = cleanPrinter
           ? `"${sumatraPath}" -print-to "${cleanPrinter}" -print-settings "${settings}" -silent "${absolutePath}"`
           : `"${sumatraPath}" -print-to-default -print-settings "${settings}" -silent "${absolutePath}"`;
@@ -298,9 +301,10 @@ if ($script:img) {
     } else {
       // Linux / Mac lp command
       const lpOrient = orientation === 'LANDSCAPE' ? ' -o landscape' : orientation === 'PORTRAIT' ? ' -o portrait' : '';
+      const lpPages = hasSpecificPages && /^[0-9,\-]+$/.test(rawPageRange) ? ` -P "${rawPageRange}"` : '';
       const lpCommand = cleanPrinter
-        ? `lp -d "${cleanPrinter}" -n ${copies}${lpOrient} "${filePath}"`
-        : `lp -n ${copies}${lpOrient} "${filePath}"`;
+        ? `lp -d "${cleanPrinter}" -n ${copies}${lpOrient}${lpPages} "${filePath}"`
+        : `lp -n ${copies}${lpOrient}${lpPages} "${filePath}"`;
       exec(lpCommand, (err) => {
         if (err) console.warn('lp error:', err.message);
         resolve(true);

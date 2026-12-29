@@ -164,7 +164,7 @@ export default function HomePage() {
             <a href="#how-it-works" className="hover:text-brand-600 transition-colors">How It Works</a>
             <a href="#pricing" className="hover:text-brand-600 transition-colors">Pricing List</a>
             <a href="#recharge" className="text-slate-950 font-black hover:bg-amber-400 transition-colors px-3 py-1 rounded-full bg-amber-300 border-2 border-slate-900 text-xs shadow-neo-sm">
-              Shop Plan ₹299
+              Shop Plan ₹99
             </a>
             <a href="#shops" className="hover:text-brand-600 transition-colors">Find Station</a>
             <a href="#about" className="hover:text-brand-600 transition-colors">About Us</a>
@@ -645,7 +645,7 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* Shop Partner ₹299 Monthly Recharge Pack Section with Black Outlines */}
+      {/* Shop Partner ₹99 Monthly Recharge Pack Section with Black Outlines */}
       <section id="recharge" className="py-16 md:py-20 bg-slate-50 text-slate-950 relative overflow-hidden border-b-2 border-slate-900">
         <div className="max-w-6xl mx-auto px-4 relative z-10">
           <div className="text-center max-w-3xl mx-auto mb-12">
@@ -656,7 +656,7 @@ export default function HomePage() {
             <h2 className="text-3xl sm:text-4xl md:text-5xl font-black font-outfit tracking-tight text-slate-950">
               Power Your Xerox Shop for Just{' '}
               <span className="bg-gradient-to-r from-emerald-600 to-teal-600 bg-clip-text text-transparent">
-                ₹299 / Month
+                ₹99 / Month
               </span>
             </h2>
             <p className="mt-3 text-sm sm:text-base text-slate-600 font-medium leading-relaxed max-w-2xl mx-auto">
@@ -675,7 +675,7 @@ export default function HomePage() {
                   </div>
                   <div className="text-right">
                     <div className="flex items-baseline gap-1 justify-end">
-                      <span className="text-3xl sm:text-4xl font-black text-slate-950 font-outfit">₹299</span>
+                      <span className="text-3xl sm:text-4xl font-black text-slate-950 font-outfit">₹99</span>
                       <span className="text-xs text-slate-600 font-bold">/ month</span>
                     </div>
                     <span className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-slate-950 border border-slate-900 shadow-neo-sm mt-1">
@@ -748,13 +748,13 @@ export default function HomePage() {
                   💳 Instant recharge via UPI • Auto-renew or cancel anytime
                 </div>
                 <a
-                  href="https://wa.me/919002761536?text=Hi%20PrintX%20Team,%20I%20want%20to%20recharge/activate%20the%20Rs%20299%20Monthly%20Shop%20Partner%20Pack%20for%20my%20Xerox%20Shop."
+                  href="https://wa.me/919002761536?text=Hi%20PrintX%20Team,%20I%20want%20to%20recharge/activate%20the%20Rs%2099%20Monthly%20Shop%20Partner%20Pack%20for%20my%20Xerox%20Shop."
                   target="_blank"
                   rel="noopener noreferrer"
                   className="w-full sm:w-auto px-6 py-3 rounded-xl bg-slate-950 hover:bg-slate-900 text-white font-black text-xs sm:text-sm border-2 border-slate-900 shadow-neo hover:shadow-neo-hover active:translate-x-0.5 active:translate-y-0.5 flex items-center justify-center gap-2 transition-all cursor-pointer"
                 >
                   <MessageCircle className="w-4 h-4 fill-white text-slate-950 stroke-[2.2]" />
-                  <span>Recharge Shop Now (₹299)</span>
+                  <span>Recharge Shop Now (₹99)</span>
                 </a>
               </div>
             </div>
@@ -765,7 +765,7 @@ export default function HomePage() {
                 <div className="w-12 h-12 rounded-2xl bg-amber-200 border-2 border-slate-900 text-slate-950 flex items-center justify-center mb-4 shadow-neo-sm">
                   <Store className="w-6 h-6 stroke-[2.2]" />
                 </div>
-                <h3 className="text-xl font-black text-slate-950 font-outfit">How ₹299 Transforms Your Shop</h3>
+                <h3 className="text-xl font-black text-slate-950 font-outfit">How ₹99 Transforms Your Shop</h3>
                 <p className="text-xs text-slate-600 font-medium mt-1.5 leading-relaxed">
                   Save 2+ hours daily, stop taking WhatsApp prints manually, eliminate loose change arguments, and handle 3x more customers during exam rush hours.
                 </p>

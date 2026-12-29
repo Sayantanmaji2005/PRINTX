@@ -491,20 +491,9 @@ export default function SuperAdminDashboard() {
               <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-brand-600 to-indigo-600 flex items-center justify-center shadow-md shadow-blue-500/20 text-white shrink-0">
                 <Printer className="w-5 h-5" />
               </div>
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xl font-black tracking-tight text-slate-900 font-['Outfit']">
-                    PRINT<span className="text-brand-600">X</span>
-                  </span>
-                  <span className="px-1.5 py-0.5 rounded text-[9px] bg-brand-50 text-brand-700 font-bold border border-brand-200 uppercase">
-                    OS v2.0
-                  </span>
-                </div>
-                <div className="flex items-center gap-1 text-[11px] text-emerald-600 font-medium mt-0.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  <span>Online • Shop Hub</span>
-                </div>
-              </div>
+              <span className="text-xl font-black tracking-tight text-slate-900 font-['Outfit']">
+                PRINT<span className="text-brand-600">X</span>
+              </span>
             </div>
             <button
               onClick={() => setMobileMenuOpen(false)}
@@ -649,7 +638,7 @@ export default function SuperAdminDashboard() {
                       Super Admin Master Hub
                     </span>
                     <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-white/20 text-white border border-white/30">
-                      ₹299 / Month / Station
+                      ₹99 / Month / Station
                     </span>
                     <span className="flex items-center gap-1.5 text-[11px] text-emerald-300 font-bold">
                       <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping border border-slate-900" />
@@ -660,7 +649,7 @@ export default function SuperAdminDashboard() {
                     PRINTX Multi-Shop Network & Master Dashboard
                   </h1>
                   <p className="text-xs text-slate-300 mt-1.5 leading-relaxed font-medium">
-                    Centrally managing <strong>{(data?.recentShops || []).length} Xerox shops</strong>. 100% of customer print money transfers directly to each shop owner&apos;s UPI. Platform collects ₹299/mo per active shop subscription.
+                    Centrally managing <strong>{(data?.recentShops || []).length} Xerox shops</strong>. 100% of customer print money transfers directly to each shop owner&apos;s UPI. Platform collects ₹99/mo per active shop subscription.
                   </p>
                 </div>
 
@@ -728,9 +717,9 @@ export default function SuperAdminDashboard() {
                   </div>
                 </div>
                 <div className="text-2xl sm:text-3xl font-black text-slate-950">
-                  ₹{(((data?.recentShops || []).filter((s: any) => s.status === 'ACTIVE').length || 0) * 299).toLocaleString('en-IN')}
+                  ₹{(((data?.recentShops || []).filter((s: any) => s.status === 'ACTIVE').length || 0) * 99).toLocaleString('en-IN')}
                 </div>
-                <span className="text-[11px] text-purple-800 font-bold mt-1 block">₹299/shop Recurring</span>
+                <span className="text-[11px] text-purple-800 font-bold mt-1 block">₹99/shop Recurring</span>
               </div>
 
               <div
@@ -885,7 +874,7 @@ export default function SuperAdminDashboard() {
 
                         <div className="p-2.5 rounded-xl bg-white border border-slate-200/70 my-2 space-y-1">
                           <div className="flex items-center justify-between text-[11px]">
-                            <span className="text-slate-500 font-medium">₹299/mo Plan:</span>
+                            <span className="text-slate-500 font-medium">₹99/mo Plan:</span>
                             <span className={`font-mono font-bold ${!sub.isLocked ? 'text-emerald-700' : 'text-red-600'}`}>
                               {sub.formattedTime}
                             </span>
@@ -991,7 +980,7 @@ export default function SuperAdminDashboard() {
                   Partner Shops & Subscription Telemetry
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Live management of all onboarded Xerox shops. Live ₹299/mo plan countdown timer with automatic anti-fraud lock when expired.
+                  Live management of all onboarded Xerox shops. Live ₹99/mo plan countdown timer with automatic anti-fraud lock when expired.
                 </p>
               </div>
 
@@ -1139,12 +1128,12 @@ export default function SuperAdminDashboard() {
                           </div>
                         </div>
 
-                        {/* LIVE SUBSCRIPTION COUNTDOWN BOX (₹299/MO PLAN) */}
+                        {/* LIVE SUBSCRIPTION COUNTDOWN BOX (₹99/MO PLAN) */}
                         <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-50/80 via-blue-50/40 to-white border border-emerald-200/80 text-slate-900 shadow-xs relative overflow-hidden my-4">
                           <div className="flex items-center justify-between pb-2 border-b border-emerald-100 text-xs">
                             <div className="flex items-center gap-1.5 text-emerald-800 font-bold">
                               <Clock className="w-4 h-4 text-emerald-600" />
-                              <span>LIVE SUBSCRIPTION COUNTDOWN (₹299/mo)</span>
+                              <span>LIVE SUBSCRIPTION COUNTDOWN (₹99/mo)</span>
                             </div>
                             <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
                               30-Day Cycle
