@@ -129,7 +129,10 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
     $copies = if ($printConfig.copies) { [int]$printConfig.copies } else { 1 }
     $mode = if ($printConfig.colorMode) { $printConfig.colorMode } else { "BW" }
     $side = if ($printConfig.printSide) { $printConfig.printSide } else { "SINGLE" }
-    $orientation = if ($printConfig.orientation) { $printConfig.orientation.ToString().ToUpper() } else { "AUTO" }
+    $rawOrient = if ($printConfig.orientation) { $printConfig.orientation.ToString().ToUpper() } else { "AUTO" }
+    $detectedOrient = if ($printConfig.detectedOrientation) { $printConfig.detectedOrientation.ToString().ToUpper() } else { "PORTRAIT" }
+    $notesStr = if ($printConfig.notes) { $printConfig.notes.ToString() } else { "" }
+    $scaleMode = if ($notesStr -match 'ActualSize') { "noscale" } elseif ($notesStr -match 'ShrinkFit') { "shrink" } else { "fit" }
     $rawPageRange = if ($printConfig.pageRange) { ($printConfig.pageRange.ToString() -replace '\s+', '') } else { "all" }
     $hasSpecificPages = ($rawPageRange -ne "" -and $rawPageRange.ToLower() -ne "all" -and $rawPageRange -match '^([0-9,\-]+|odd|even)$')
     $ext = [System.IO.Path]::GetExtension($filePath).ToLower()
@@ -145,7 +148,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
     } catch {}
 
     $pageLabel = if ($hasSpecificPages) { $rawPageRange } else { "ALL" }
-    Write-Host ("[PRINT] Spooling to: " + $printerName + " (Copies: " + $copies + ", Mode: " + $mode + ", Duplex: " + $side + ", Orientation: " + $orientation + ", Pages: " + $pageLabel + ")") -ForegroundColor Cyan
+    Write-Host ("[PRINT] Spooling to: " + $printerName + " (Copies: " + $copies + ", Mode: " + $mode + ", Duplex: " + $side + ", Orientation: " + $rawOrient + ", Scale: " + $scaleMode + ", Pages: " + $pageLabel + ")") -ForegroundColor Cyan
 
     # A. If Image (.jpg, .jpeg, .png, .bmp, .webp, .gif, .tif, .tiff), use Native .NET PrintDocument
     if ($ext -in @('.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp')) {
@@ -154,25 +157,52 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
             $printDoc = New-Object System.Drawing.Printing.PrintDocument
             $printDoc.PrinterSettings.PrinterName = $printerName
             $printDoc.PrinterSettings.Copies = $copies
-            if ($mode -eq "BW" -or $mode -eq "MONOCHROME") {
-                $printDoc.DefaultPageSettings.Color = $false
-            } else {
-                $printDoc.DefaultPageSettings.Color = $true
-            }
+            $isColorBool = ($mode -ne "BW" -and $mode -ne "MONOCHROME")
+            $printDoc.DefaultPageSettings.Color = $isColorBool
+            $printDoc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
+            $printDoc.PrinterSettings.DefaultPageSettings.Color = $isColorBool
+            $printDoc.PrinterSettings.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
             
             $script:printTargetImage = [System.Drawing.Image]::FromFile($cleanPath)
-            if ($orientation -eq "LANDSCAPE") {
-                $printDoc.DefaultPageSettings.Landscape = $true
-            } elseif ($orientation -eq "PORTRAIT") {
-                $printDoc.DefaultPageSettings.Landscape = $false
+            try {
+                $orientProp = $script:printTargetImage.PropertyItems | Where-Object { $_.Id -eq 0x0112 } | Select-Object -First 1
+                if ($orientProp -and $orientProp.Value.Length -ge 2) {
+                    $ov = [BitConverter]::ToUInt16($orientProp.Value, 0)
+                    if ($ov -eq 6) { $script:printTargetImage.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone) }
+                    elseif ($ov -eq 3) { $script:printTargetImage.RotateFlip([System.Drawing.RotateFlipType]::Rotate180FlipNone) }
+                    elseif ($ov -eq 8) { $script:printTargetImage.RotateFlip([System.Drawing.RotateFlipType]::Rotate270FlipNone) }
+                }
+            } catch {}
+
+            if ($rawOrient -eq "LANDSCAPE") {
+                $script:wantLandscape = $true
+            } elseif ($rawOrient -eq "PORTRAIT") {
+                $script:wantLandscape = $false
             } else {
-                $printDoc.DefaultPageSettings.Landscape = ($script:printTargetImage.Width -gt $script:printTargetImage.Height)
+                $script:wantLandscape = ($script:printTargetImage.Width -gt $script:printTargetImage.Height)
             }
+            $printDoc.DefaultPageSettings.Landscape = $script:wantLandscape
+            $printDoc.PrinterSettings.DefaultPageSettings.Landscape = $script:wantLandscape
+            $script:wantColorPrint = $isColorBool
+
+            $printDoc.add_QueryPageSettings({
+                param($src, $e)
+                $e.PageSettings.Landscape = $script:wantLandscape
+                $e.PageSettings.Color = $script:wantColorPrint
+                $e.PageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
+            })
             
             $printDoc.add_PrintPage({
                 param($src, $e)
                 if ($script:printTargetImage) {
                     $bounds = $e.MarginBounds
+                    if ($script:wantLandscape -and $bounds.Height -gt $bounds.Width -and $script:printTargetImage.Width -gt $script:printTargetImage.Height) {
+                        $script:printTargetImage.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone)
+                    } elseif (-not $script:wantLandscape -and $bounds.Width -gt $bounds.Height -and $script:printTargetImage.Height -gt $script:printTargetImage.Width) {
+                        $script:printTargetImage.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone)
+                    }
+                    $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                    $e.Graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
                     $imgW = $script:printTargetImage.Width
                     $imgH = $script:printTargetImage.Height
                     $scale = [Math]::Min($bounds.Width / $imgW, $bounds.Height / $imgH)
@@ -209,10 +239,12 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
     # B. If PDF and SumatraPDF exists locally, use silent high-speed engine
     if (Test-Path $sumatraExe) {
         try {
+            $effectivePdfOrient = if ($rawOrient -eq "AUTO") { $detectedOrient } else { $rawOrient }
             $settings = "copies=" + $copies
             if ($mode -eq "COLOR") { $settings += ",color" } else { $settings += ",monochrome" }
             if ($side -eq "DOUBLE") { $settings += ",duplex" } else { $settings += ",simplex" }
-            if ($orientation -eq "LANDSCAPE") { $settings += ",landscape" } elseif ($orientation -eq "PORTRAIT") { $settings += ",portrait" }
+            $settings += "," + $scaleMode
+            if ($effectivePdfOrient -eq "LANDSCAPE") { $settings += ",landscape" } elseif ($effectivePdfOrient -eq "PORTRAIT") { $settings += ",portrait" }
             if ($hasSpecificPages) { $settings += "," + $rawPageRange.ToLower() }
 
             Start-Process -FilePath $sumatraExe -ArgumentList "-print-to `"$printerName`" -print-settings `"$settings`" -silent `"$cleanPath`"" -Wait -WindowStyle Hidden

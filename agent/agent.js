@@ -203,14 +203,21 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
     const copies = parseInt(printConfig.copies) || 1;
     const isColor = (printConfig.colorMode || '').toUpperCase() === 'COLOR';
     const isDuplex = (printConfig.printSide || '').toUpperCase() === 'DOUBLE';
-    const orientation = (printConfig.orientation || 'AUTO').toUpperCase();
+    const rawOrient = (printConfig.orientation || 'AUTO').toUpperCase();
+    const detectedOrient = (printConfig.detectedOrientation || 'PORTRAIT').toUpperCase();
+    const notesStr = (printConfig.notes || '').toString();
+    const scaleMode = notesStr.includes('ActualSize')
+      ? 'noscale'
+      : notesStr.includes('ShrinkFit')
+      ? 'shrink'
+      : 'fit';
     const rawPageRange = (printConfig.pageRange || 'all').toString().replace(/\s+/g, '');
     const hasSpecificPages = rawPageRange && rawPageRange.toLowerCase() !== 'all' && /^([0-9,\-]+|odd|even)$/i.test(rawPageRange);
     const cleanPrinter = (printerName || '').trim();
     const ext = path.extname(filePath).toLowerCase();
     const isImage = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp'].includes(ext);
 
-    console.log(`🖨️ Spooling to printer: "${cleanPrinter || 'DEFAULT'}" (Copies: ${copies}, Mode: ${isColor ? 'COLOR' : 'BW'}, Duplex: ${isDuplex ? 'DOUBLE' : 'SINGLE'}, Orientation: ${orientation}, Pages: ${hasSpecificPages ? rawPageRange : 'ALL'})`);
+    console.log(`🖨️ Spooling to printer: "${cleanPrinter || 'DEFAULT'}" (Copies: ${copies}, Mode: ${isColor ? 'COLOR' : 'BW'}, Duplex: ${isDuplex ? 'DOUBLE' : 'SINGLE'}, Orientation: ${rawOrient}, Scale: ${scaleMode}, Pages: ${hasSpecificPages ? rawPageRange : 'ALL'})`);
 
     if (process.platform === 'win32') {
       const absolutePath = path.resolve(filePath);
@@ -219,24 +226,51 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
 
       if (isImage) {
         const landscapeRule =
-          orientation === 'LANDSCAPE'
-            ? '$doc.DefaultPageSettings.Landscape = $true;'
-            : orientation === 'PORTRAIT'
-            ? '$doc.DefaultPageSettings.Landscape = $false;'
-            : '$doc.DefaultPageSettings.Landscape = ($script:img.Width -gt $script:img.Height);';
+          rawOrient === 'LANDSCAPE'
+            ? '$script:wantLandscape = $true;'
+            : rawOrient === 'PORTRAIT'
+            ? '$script:wantLandscape = $false;'
+            : '$script:wantLandscape = ($script:img.Width -gt $script:img.Height);';
 
         const psScript = `
 Add-Type -AssemblyName System.Drawing;
 $doc = New-Object System.Drawing.Printing.PrintDocument;
-$doc.PrinterSettings.PrinterName = '${safePrinter}';
+if ('${safePrinter}' -ne '') { $doc.PrinterSettings.PrinterName = '${safePrinter}'; }
 $doc.PrinterSettings.Copies = ${copies};
 $doc.DefaultPageSettings.Color = ${isColor ? '$true' : '$false'};
+$doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12);
+$doc.PrinterSettings.DefaultPageSettings.Color = ${isColor ? '$true' : '$false'};
+$doc.PrinterSettings.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12);
 $script:img = [System.Drawing.Image]::FromFile('${safePath}');
+try {
+  $orientProp = $script:img.PropertyItems | Where-Object { $_.Id -eq 0x0112 } | Select-Object -First 1;
+  if ($orientProp -and $orientProp.Value.Length -ge 2) {
+    $ov = [BitConverter]::ToUInt16($orientProp.Value, 0);
+    if ($ov -eq 6) { $script:img.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone); }
+    elseif ($ov -eq 3) { $script:img.RotateFlip([System.Drawing.RotateFlipType]::Rotate180FlipNone); }
+    elseif ($ov -eq 8) { $script:img.RotateFlip([System.Drawing.RotateFlipType]::Rotate270FlipNone); }
+  }
+} catch {}
 ${landscapeRule}
+$doc.DefaultPageSettings.Landscape = $script:wantLandscape;
+$doc.PrinterSettings.DefaultPageSettings.Landscape = $script:wantLandscape;
+$doc.add_QueryPageSettings({
+  param($s, $e);
+  $e.PageSettings.Landscape = $script:wantLandscape;
+  $e.PageSettings.Color = ${isColor ? '$true' : '$false'};
+  $e.PageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12);
+});
 $doc.add_PrintPage({
   param($s, $e);
   if ($script:img) {
     $b = $e.MarginBounds;
+    if ($script:wantLandscape -and $b.Height -gt $b.Width -and $script:img.Width -gt $script:img.Height) {
+      $script:img.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone);
+    } elseif (-not $script:wantLandscape -and $b.Width -gt $b.Height -and $script:img.Height -gt $script:img.Width) {
+      $script:img.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone);
+    }
+    $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic;
+    $e.Graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality;
     $scale = [Math]::Min($b.Width / $script:img.Width, $b.Height / $script:img.Height);
     $w = [int]($script:img.Width * $scale);
     $h = [int]($script:img.Height * $scale);
@@ -259,7 +293,7 @@ if ($script:img) {
             console.warn(`⚠️ .NET image print fallback, trying mspaint...`);
             exec(`mspaint.exe /pt "${safePath}" "${safePrinter}"`, { windowsHide: true }, () => resolve(true));
           } else {
-            console.log(`✅ [HARDWARE] Image document spooled successfully to ${safePrinter}!`);
+            console.log(`✅ [HARDWARE] Image document spooled successfully to ${safePrinter} (Landscape=${rawOrient})!`);
             resolve(true);
           }
         });
@@ -268,9 +302,10 @@ if ($script:img) {
 
       const sumatraPath = path.join(__dirname, 'SumatraPDF.exe');
       if (fs.existsSync(sumatraPath)) {
-        const orientSetting = orientation === 'LANDSCAPE' ? ',landscape' : orientation === 'PORTRAIT' ? ',portrait' : '';
+        const effectivePdfOrient = rawOrient === 'AUTO' ? detectedOrient : rawOrient;
+        const orientSetting = effectivePdfOrient === 'LANDSCAPE' ? ',landscape' : effectivePdfOrient === 'PORTRAIT' ? ',portrait' : '';
         const pageRangeSetting = hasSpecificPages ? `,${rawPageRange.toLowerCase()}` : '';
-        const settings = `copies=${copies},${isColor ? 'color' : 'monochrome'},${isDuplex ? 'duplex' : 'simplex'}${orientSetting}${pageRangeSetting}`;
+        const settings = `copies=${copies},${isColor ? 'color' : 'monochrome'},${isDuplex ? 'duplex' : 'simplex'},${scaleMode}${orientSetting}${pageRangeSetting}`;
         const cmd = cleanPrinter
           ? `"${sumatraPath}" -print-to "${cleanPrinter}" -print-settings "${settings}" -silent "${absolutePath}"`
           : `"${sumatraPath}" -print-to-default -print-settings "${settings}" -silent "${absolutePath}"`;
@@ -300,7 +335,7 @@ if ($script:img) {
       });
     } else {
       // Linux / Mac lp command
-      const lpOrient = orientation === 'LANDSCAPE' ? ' -o landscape' : orientation === 'PORTRAIT' ? ' -o portrait' : '';
+      const lpOrient = rawOrient === 'LANDSCAPE' ? ' -o landscape' : rawOrient === 'PORTRAIT' ? ' -o portrait' : '';
       const lpPages = hasSpecificPages && /^[0-9,\-]+$/.test(rawPageRange) ? ` -P "${rawPageRange}"` : '';
       const lpCommand = cleanPrinter
         ? `lp -d "${cleanPrinter}" -n ${copies}${lpOrient}${lpPages} "${filePath}"`

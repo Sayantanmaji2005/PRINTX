@@ -141,7 +141,15 @@ export class AgentService {
         copies: ord.configuration?.copies || 1,
         pageRange: ord.configuration?.pageRange || 'all',
         totalPages: ord.configuration?.totalPages || ord.document.pageCount,
-        orientation: ord.configuration?.orientation || 'PORTRAIT',
+        orientation:
+          !ord.configuration?.orientation ||
+          ord.configuration.orientation === 'AUTO'
+            ? ord.document.mimeType === 'application/pdf'
+              ? ord.document.detectedOrientation || 'PORTRAIT'
+              : 'AUTO'
+            : ord.configuration.orientation,
+        detectedOrientation: ord.document.detectedOrientation || 'PORTRAIT',
+        notes: ord.configuration?.customNotes || '',
       },
       createdAt: ord.createdAt,
     }));
