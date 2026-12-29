@@ -177,11 +177,97 @@ function Send-Heartbeat {
     }
 }
 
+function Expand-PageRange([string]$rawRange, [int]$totalPages) {
+    $clean = if ($rawRange) { ($rawRange -replace '\\s+', '').ToLower() } else { "all" }
+    if ($totalPages -le 0) { return @() }
+    if ($clean -eq "" -or $clean -eq "all") { return @(1..$totalPages) }
+    if ($clean -eq "odd") { return @(1..$totalPages | Where-Object { $_ % 2 -eq 1 }) }
+    if ($clean -eq "even") { return @(1..$totalPages | Where-Object { $_ % 2 -eq 0 }) }
+    $set = New-Object 'System.Collections.Generic.HashSet[int]'
+    foreach ($part in ($clean -split ',')) {
+        if ($part -match '^(\\d+)-(\\d+)$') {
+            $a = [int]$matches[1]; $b = [int]$matches[2]
+            $lo = [Math]::Max(1, [Math]::Min($a, $b))
+            $hi = [Math]::Min($totalPages, [Math]::Max($a, $b))
+            for ($p = $lo; $p -le $hi; $p++) { [void]$set.Add($p) }
+        } elseif ($part -match '^\\d+$') {
+            $n = [int]$part
+            if ($n -ge 1 -and $n -le $totalPages) { [void]$set.Add($n) }
+        }
+    }
+    return @($set | Sort-Object)
+}
+
+function Compress-PageNumbers([int[]]$nums) {
+    if (-not $nums -or $nums.Count -eq 0) { return "" }
+    $sorted = @($nums | Sort-Object -Unique)
+    $parts = @()
+    $start = $sorted[0]; $prev = $sorted[0]
+    for ($i = 1; $i -lt $sorted.Count; $i++) {
+        if ($sorted[$i] -eq ($prev + 1)) {
+            $prev = $sorted[$i]
+        } else {
+            $parts += if ($start -eq $prev) { "" + $start } else { "" + $start + "-" + $prev }
+            $start = $sorted[$i]; $prev = $sorted[$i]
+        }
+    }
+    $parts += if ($start -eq $prev) { "" + $start } else { "" + $start + "-" + $prev }
+    return ($parts -join ",")
+}
+
+function Test-ManualDuplexPrinter([string]$printerName) {
+    if (-not $printerName) { return $false }
+    if ($printerName -match '(?i)(canon\\s*(g[1-4]\\d{3}|pixma\\s*g|e[45]\\d{2}|mg2\\d{3}|ip\\d{4})|hp\\s*(deskjet\\s*[12]|ink\\s*tank\\s*[34])|epson\\s*(l[1-5]\\d{2}|ecotank\\s*l[1-3]))') {
+        return $true
+    }
+    try {
+        Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
+        $ps = New-Object System.Drawing.Printing.PrinterSettings
+        $ps.PrinterName = $printerName
+        if (-not $ps.CanDuplex) { return $true }
+    } catch {}
+    return $false
+}
+
+function Request-ManualFlip([string]$message) {
+    try { [console]::beep(900, 220); Start-Sleep -Milliseconds 120; [console]::beep(1150, 260) } catch {}
+    Write-Host ""
+    Write-Host "================ MANUAL BOTH-SIDE PRINT ================" -ForegroundColor Yellow
+    Write-Host $message -ForegroundColor White
+    Write-Host "========================================================" -ForegroundColor Yellow
+    if ([Environment]::UserInteractive) {
+        Read-Host "Flip pages & reload paper tray, then press ENTER to print Side 2" | Out-Null
+    } else {
+        Start-Sleep -Seconds 20
+    }
+}
+
+function Get-PdfPageCountSafe([string]$pdfPath, $printConfig) {
+    if ($printConfig -and $printConfig.pageCount -and ([int]$printConfig.pageCount -gt 0)) {
+        return [int]$printConfig.pageCount
+    }
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($pdfPath)
+        $text = [System.Text.Encoding]::ASCII.GetString($bytes)
+        $pageMatches = [regex]::Matches($text, '/Type\\s*/Page(?![sS])\\b')
+        if ($pageMatches.Count -gt 0) { return $pageMatches.Count }
+        $countMatches = [regex]::Matches($text, '/Count\\s+(\\d+)')
+        $maxCount = 0
+        foreach ($m in $countMatches) {
+            $c = [int]$m.Groups[1].Value
+            if ($c -gt $maxCount) { $maxCount = $c }
+        }
+        return $maxCount
+    } catch {
+        return 0
+    }
+}
+
 # 4. Silent Print Spooling Function
 function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfig) {
     $copies = if ($printConfig.copies) { [int]$printConfig.copies } else { 1 }
     $mode = if ($printConfig.colorMode) { $printConfig.colorMode } else { "BW" }
-    $side = if ($printConfig.printSide) { $printConfig.printSide } else { "SINGLE" }
+    $side = if ($printConfig.printSide) { $printConfig.printSide.ToString().ToUpper() } else { "SINGLE" }
     $rawOrient = if ($printConfig.orientation) { $printConfig.orientation.ToString().ToUpper() } else { "AUTO" }
     $detectedOrient = if ($printConfig.detectedOrientation) { $printConfig.detectedOrientation.ToString().ToUpper() } else { "PORTRAIT" }
     $notesStr = if ($printConfig.notes) { $printConfig.notes.ToString() } else { "" }
@@ -190,6 +276,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
     $hasSpecificPages = ($rawPageRange -ne "" -and $rawPageRange.ToLower() -ne "all" -and $rawPageRange -match '^([0-9,\\-]+|odd|even)$')
     $ext = [System.IO.Path]::GetExtension($filePath).ToLower()
     $cleanPath = (Resolve-Path $filePath).Path
+    $isManualDuplex = Test-ManualDuplexPrinter $printerName
     
     # Auto-recover printer to ONLINE if Windows marked it offline
     try {
@@ -207,15 +294,8 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
     if ($ext -in @('.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp')) {
         try {
             Add-Type -AssemblyName System.Drawing
-            $printDoc = New-Object System.Drawing.Printing.PrintDocument
-            $printDoc.PrinterSettings.PrinterName = $printerName
-            $printDoc.PrinterSettings.Copies = $copies
             $isColorBool = ($mode -ne "BW" -and $mode -ne "MONOCHROME")
-            $printDoc.DefaultPageSettings.Color = $isColorBool
-            $printDoc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
-            $printDoc.PrinterSettings.DefaultPageSettings.Color = $isColorBool
-            $printDoc.PrinterSettings.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
-            
+
             $script:printTargetImage = [System.Drawing.Image]::FromFile($cleanPath)
             try {
                 $orientProp = $script:printTargetImage.PropertyItems | Where-Object { $_.Id -eq 0x0112 } | Select-Object -First 1
@@ -234,42 +314,76 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
             } else {
                 $script:wantLandscape = ($script:printTargetImage.Width -gt $script:printTargetImage.Height)
             }
-            $printDoc.DefaultPageSettings.Landscape = $script:wantLandscape
-            $printDoc.PrinterSettings.DefaultPageSettings.Landscape = $script:wantLandscape
             $script:wantColorPrint = $isColorBool
 
-            $printDoc.add_QueryPageSettings({
-                param($sender, $e)
-                $e.PageSettings.Landscape = $script:wantLandscape
-                $e.PageSettings.Color = $script:wantColorPrint
-                $e.PageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
-            })
-            
-            $printDoc.add_PrintPage({
-                param($sender, $e)
-                if ($script:printTargetImage) {
-                    $bounds = $e.MarginBounds
-                    if ($script:wantLandscape -and $bounds.Height -gt $bounds.Width -and $script:printTargetImage.Width -gt $script:printTargetImage.Height) {
-                        $script:printTargetImage.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone)
-                    } elseif (-not $script:wantLandscape -and $bounds.Width -gt $bounds.Height -and $script:printTargetImage.Height -gt $script:printTargetImage.Width) {
-                        $script:printTargetImage.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone)
+            $runImagePrint = {
+                param([int]$pageEmitCount, [int]$driverCopies, [System.Drawing.Printing.Duplex]$duplexMode)
+                $printDoc = New-Object System.Drawing.Printing.PrintDocument
+                $printDoc.PrinterSettings.PrinterName = $printerName
+                $printDoc.PrinterSettings.Copies = $driverCopies
+                $printDoc.PrinterSettings.Duplex = $duplexMode
+                $printDoc.DefaultPageSettings.Color = $isColorBool
+                $printDoc.DefaultPageSettings.Landscape = $script:wantLandscape
+                $printDoc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
+                $printDoc.PrinterSettings.DefaultPageSettings.Color = $isColorBool
+                $printDoc.PrinterSettings.DefaultPageSettings.Landscape = $script:wantLandscape
+                $printDoc.PrinterSettings.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
+
+                $script:imgPagesRemaining = $pageEmitCount
+
+                $printDoc.add_QueryPageSettings({
+                    param($sender, $e)
+                    $e.PageSettings.Landscape = $script:wantLandscape
+                    $e.PageSettings.Color = $script:wantColorPrint
+                    $e.PageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
+                })
+
+                $printDoc.add_PrintPage({
+                    param($sender, $e)
+                    if ($script:printTargetImage) {
+                        $bounds = $e.MarginBounds
+                        if ($script:wantLandscape -and $bounds.Height -gt $bounds.Width -and $script:printTargetImage.Width -gt $script:printTargetImage.Height) {
+                            $script:printTargetImage.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone)
+                        } elseif (-not $script:wantLandscape -and $bounds.Width -gt $bounds.Height -and $script:printTargetImage.Height -gt $script:printTargetImage.Width) {
+                            $script:printTargetImage.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone)
+                        }
+                        $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                        $e.Graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                        $imgW = $script:printTargetImage.Width
+                        $imgH = $script:printTargetImage.Height
+                        $scale = [Math]::Min($bounds.Width / $imgW, $bounds.Height / $imgH)
+                        $w = [int]($imgW * $scale)
+                        $h = [int]($imgH * $scale)
+                        $x = $bounds.X + [int](($bounds.Width - $w) / 2)
+                        $y = $bounds.Y + [int](($bounds.Height - $h) / 2)
+                        $e.Graphics.DrawImage($script:printTargetImage, $x, $y, $w, $h)
                     }
-                    $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-                    $e.Graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-                    $imgW = $script:printTargetImage.Width
-                    $imgH = $script:printTargetImage.Height
-                    $scale = [Math]::Min($bounds.Width / $imgW, $bounds.Height / $imgH)
-                    $w = [int]($imgW * $scale)
-                    $h = [int]($imgH * $scale)
-                    $x = $bounds.X + [int](($bounds.Width - $w) / 2)
-                    $y = $bounds.Y + [int](($bounds.Height - $h) / 2)
-                    $e.Graphics.DrawImage($script:printTargetImage, $x, $y, $w, $h)
+                    $script:imgPagesRemaining--
+                    $e.HasMorePages = ($script:imgPagesRemaining -gt 0)
+                })
+
+                $printDoc.Print()
+                $printDoc.Dispose()
+            }
+
+            if ($side -eq "DOUBLE" -and $copies -ge 2) {
+                if ($isManualDuplex) {
+                    $frontCopies = [int][Math]::Ceiling($copies / 2.0)
+                    $backCopies = [int][Math]::Floor($copies / 2.0)
+                    Write-Host ('[DUPLEX] Manual-duplex printer (' + $printerName + '). Printing ' + $frontCopies + ' front page(s) first...') -ForegroundColor Yellow
+                    & $runImagePrint $frontCopies 1 ([System.Drawing.Printing.Duplex]::Simplex)
+                    if ($backCopies -gt 0) {
+                        Request-ManualFlip ('Side 1 printed (' + $frontCopies + ' page(s)). Flip sheet(s) & reload tray to print Side 2 (' + $backCopies + ' page(s)).')
+                        & $runImagePrint $backCopies 1 ([System.Drawing.Printing.Duplex]::Simplex)
+                    }
+                } else {
+                    $hwDuplex = if ($script:wantLandscape) { [System.Drawing.Printing.Duplex]::Horizontal } else { [System.Drawing.Printing.Duplex]::Vertical }
+                    & $runImagePrint $copies 1 $hwDuplex
                 }
-                $e.HasMorePages = $false
-            })
-            
-            $printDoc.Print()
-            $printDoc.Dispose()
+            } else {
+                & $runImagePrint 1 $copies ([System.Drawing.Printing.Duplex]::Simplex)
+            }
+
             if ($script:printTargetImage) {
                 $script:printTargetImage.Dispose()
                 $script:printTargetImage = $null
@@ -293,11 +407,53 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
     if (Test-Path $sumatraExe) {
         try {
             $effectivePdfOrient = if ($rawOrient -eq "AUTO") { $detectedOrient } else { $rawOrient }
-            $settings = "copies=" + $copies
-            if ($mode -eq "COLOR") { $settings += ",color" } else { $settings += ",monochrome" }
-            if ($side -eq "DOUBLE") { $settings += ",duplex" } else { $settings += ",simplex" }
-            $settings += "," + $scaleMode
-            if ($effectivePdfOrient -eq "LANDSCAPE") { $settings += ",landscape" } elseif ($effectivePdfOrient -eq "PORTRAIT") { $settings += ",portrait" }
+            $colorSetting = if ($mode -eq "COLOR") { "color" } else { "monochrome" }
+            $orientArg = if ($effectivePdfOrient -eq "LANDSCAPE") { ",landscape" } elseif ($effectivePdfOrient -eq "PORTRAIT") { ",portrait" } else { "" }
+
+            if ($side -eq "DOUBLE" -and $isManualDuplex) {
+                $totalPages = Get-PdfPageCountSafe $cleanPath $printConfig
+                $selectedPages = Expand-PageRange $rawPageRange $totalPages
+                if ($selectedPages.Count -ge 2) {
+                    $frontPages = @(); $backPages = @()
+                    for ($idx = 0; $idx -lt $selectedPages.Count; $idx++) {
+                        if ($idx % 2 -eq 0) { $frontPages += $selectedPages[$idx] } else { $backPages += $selectedPages[$idx] }
+                    }
+                    $frontRange = Compress-PageNumbers $frontPages
+                    $backRange = Compress-PageNumbers $backPages
+                    Write-Host ('[DUPLEX] Manual-duplex printer (' + $printerName + ') Pass 1: Side 1 pages [' + $frontRange + ']') -ForegroundColor Yellow
+                    $frontSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + "," + $frontRange
+                    $frontArgs = '-print-to "' + $printerName + '" -print-settings "' + $frontSettings + '" -silent "' + $cleanPath + '"'
+                    Start-Process -FilePath $sumatraExe -ArgumentList $frontArgs -Wait -WindowStyle Hidden
+                    if ($backRange) {
+                        Request-ManualFlip ('Side 1 printed (Pages: ' + $frontRange + '). Flip printed stack & put back in tray for Side 2 (Pages: ' + $backRange + ').')
+                        Write-Host ('[DUPLEX] Manual-duplex Pass 2: Side 2 pages [' + $backRange + ']') -ForegroundColor Yellow
+                        $backSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + "," + $backRange
+                        $backArgs = '-print-to "' + $printerName + '" -print-settings "' + $backSettings + '" -silent "' + $cleanPath + '"'
+                        Start-Process -FilePath $sumatraExe -ArgumentList $backArgs -Wait -WindowStyle Hidden
+                    }
+                    Write-Host "   [SUCCESS] PDF both-side manual duplex print completed." -ForegroundColor Green
+                    return
+                } elseif ($totalPages -eq 0 -and (-not $hasSpecificPages)) {
+                    Write-Host ('[DUPLEX] Manual-duplex printer (' + $printerName + ') Pass 1: Odd pages') -ForegroundColor Yellow
+                    $frontSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + ",odd"
+                    $frontArgs = '-print-to "' + $printerName + '" -print-settings "' + $frontSettings + '" -silent "' + $cleanPath + '"'
+                    Start-Process -FilePath $sumatraExe -ArgumentList $frontArgs -Wait -WindowStyle Hidden
+                    Request-ManualFlip "Odd pages printed. Flip printed stack & reload tray for Even pages."
+                    Write-Host '[DUPLEX] Manual-duplex Pass 2: Even pages' -ForegroundColor Yellow
+                    $backSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + ",even"
+                    $backArgs = '-print-to "' + $printerName + '" -print-settings "' + $backSettings + '" -silent "' + $cleanPath + '"'
+                    Start-Process -FilePath $sumatraExe -ArgumentList $backArgs -Wait -WindowStyle Hidden
+                    Write-Host "   [SUCCESS] PDF both-side manual duplex print completed." -ForegroundColor Green
+                    return
+                }
+            }
+
+            $duplexSetting = if ($side -eq "DOUBLE") {
+                if ($effectivePdfOrient -eq "LANDSCAPE") { "duplexshort" } else { "duplexlong" }
+            } else {
+                "simplex"
+            }
+            $settings = "copies=" + $copies + "," + $colorSetting + "," + $duplexSetting + "," + $scaleMode + $orientArg
             if ($hasSpecificPages) { $settings += "," + $rawPageRange.ToLower() }
 
             $argList = '-print-to "' + $printerName + '" -print-settings "' + $settings + '" -silent "' + $cleanPath + '"'
@@ -402,6 +558,7 @@ const http = require('http');
 const https = require('https');
 const { exec } = require('child_process');
 const os = require('os');
+const readline = require('readline');
 
 // Load Configuration
 const configPath = path.join(__dirname, 'config.json');
@@ -573,29 +730,131 @@ function downloadFile(fileUrl, destinationPath) {
   });
 }
 
-function sendToPrinter(filePath, printerName, printConfig = {}) {
+function execAsync(cmd, options = {}) {
   return new Promise((resolve) => {
-    const copies = parseInt(printConfig.copies) || 1;
-    const isColor = (printConfig.colorMode || '').toUpperCase() === 'COLOR';
-    const isDuplex = (printConfig.printSide || '').toUpperCase() === 'DOUBLE';
-    const rawOrient = (printConfig.orientation || 'AUTO').toUpperCase();
-    const detectedOrient = (printConfig.detectedOrientation || 'PORTRAIT').toUpperCase();
-    const notesStr = (printConfig.notes || '').toString();
-    const scaleMode = notesStr.includes('ActualSize') ? 'noscale' : notesStr.includes('ShrinkFit') ? 'shrink' : 'fit';
-    const rawPageRange = (printConfig.pageRange || 'all').toString().replace(/\\s+/g, '');
-    const hasSpecificPages = rawPageRange && rawPageRange.toLowerCase() !== 'all' && /^([0-9,\\-]+|odd|even)$/i.test(rawPageRange);
-    const cleanPrinter = (printerName || '').trim();
-    const ext = path.extname(filePath).toLowerCase();
-    const isImage = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp'].includes(ext);
+    exec(cmd, { windowsHide: true, ...options }, (err, stdout, stderr) => {
+      resolve({ err, stdout: stdout || '', stderr: stderr || '' });
+    });
+  });
+}
 
-    console.log('[PRINT] Spooling: "' + (cleanPrinter || 'DEFAULT') + '" (Copies: ' + copies + ', Mode: ' + (isColor ? 'COLOR' : 'BW') + ', Duplex: ' + (isDuplex ? 'DOUBLE' : 'SINGLE') + ', Orientation: ' + rawOrient + ', Scale: ' + scaleMode + ', Pages: ' + (hasSpecificPages ? rawPageRange : 'ALL') + ')');
+function expandPageRange(rawRange, totalPages) {
+  const total = Math.max(0, parseInt(totalPages, 10) || 0);
+  const clean = (rawRange || 'all').toString().replace(/\\s+/g, '').toLowerCase();
+  if (total <= 0) return [];
+  if (!clean || clean === 'all') {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  if (clean === 'odd') {
+    return Array.from({ length: total }, (_, i) => i + 1).filter((p) => p % 2 === 1);
+  }
+  if (clean === 'even') {
+    return Array.from({ length: total }, (_, i) => i + 1).filter((p) => p % 2 === 0);
+  }
+  const set = new Set();
+  for (const part of clean.split(',')) {
+    const rangeMatch = part.match(/^(\\d+)-(\\d+)$/);
+    if (rangeMatch) {
+      const a = parseInt(rangeMatch[1], 10);
+      const b = parseInt(rangeMatch[2], 10);
+      const lo = Math.max(1, Math.min(a, b));
+      const hi = Math.min(total, Math.max(a, b));
+      for (let p = lo; p <= hi; p++) set.add(p);
+    } else if (/^\\d+$/.test(part)) {
+      const n = parseInt(part, 10);
+      if (n >= 1 && n <= total) set.add(n);
+    }
+  }
+  return Array.from(set).sort((a, b) => a - b);
+}
 
-    if (process.platform === 'win32') {
-      const absolutePath = path.resolve(filePath);
-      const safePath = absolutePath.replace(/'/g, "''");
-      const safePrinter = cleanPrinter.replace(/'/g, "''");
+function compressPageNumbers(nums) {
+  if (!Array.isArray(nums) || nums.length === 0) return '';
+  const sorted = Array.from(new Set(nums)).sort((a, b) => a - b);
+  const parts = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] === prev + 1) {
+      prev = sorted[i];
+    } else {
+      parts.push(start === prev ? String(start) : start + '-' + prev);
+      start = sorted[i];
+      prev = sorted[i];
+    }
+  }
+  parts.push(start === prev ? String(start) : start + '-' + prev);
+  return parts.join(',');
+}
 
-      if (isImage) {
+function isManualDuplexPrinter(printerName) {
+  if (!printerName) return false;
+  return /(canon\\s*(g[1-4]\\d{3}|pixma\\s*g|e[45]\\d{2}|mg2\\d{3}|ip\\d{4})|hp\\s*(deskjet\\s*[12]|ink\\s*tank\\s*[34])|epson\\s*(l[1-5]\\d{2}|ecotank\\s*l[1-3]))/i.test(printerName);
+}
+
+function getPdfPageCountSafe(pdfPath, printConfig = {}) {
+  const cfgPages = parseInt(printConfig.pageCount, 10);
+  if (cfgPages > 0) return cfgPages;
+  try {
+    const text = fs.readFileSync(pdfPath).toString('latin1');
+    const pageMatches = text.match(/\\/Type\\s*\\/Page(?![sS])\\b/g);
+    if (pageMatches && pageMatches.length > 0) return pageMatches.length;
+    const countMatches = text.match(/\\/Count\\s+(\\d+)/g) || [];
+    let maxCount = 0;
+    for (const m of countMatches) {
+      const n = parseInt(m.replace(/[^0-9]/g, ''), 10) || 0;
+      if (n > maxCount) maxCount = n;
+    }
+    return maxCount;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function promptManualFlip(message) {
+  try {
+    process.stdout.write('\\x07');
+  } catch (e) {}
+  console.log('\\n================ MANUAL BOTH-SIDE PRINT ================');
+  console.log(message);
+  console.log('========================================================');
+  return new Promise((resolve) => {
+    if (!process.stdin.isTTY) {
+      setTimeout(resolve, 20000);
+      return;
+    }
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question('Flip pages & reload paper tray, then press ENTER for Side 2: ', () => {
+      rl.close();
+      resolve();
+    });
+  });
+}
+
+async function sendToPrinter(filePath, printerName, printConfig = {}) {
+  const copies = parseInt(printConfig.copies) || 1;
+  const isColor = (printConfig.colorMode || '').toUpperCase() === 'COLOR';
+  const isDuplex = (printConfig.printSide || '').toUpperCase() === 'DOUBLE';
+  const rawOrient = (printConfig.orientation || 'AUTO').toUpperCase();
+  const detectedOrient = (printConfig.detectedOrientation || 'PORTRAIT').toUpperCase();
+  const notesStr = (printConfig.notes || '').toString();
+  const scaleMode = notesStr.includes('ActualSize') ? 'noscale' : notesStr.includes('ShrinkFit') ? 'shrink' : 'fit';
+  const rawPageRange = (printConfig.pageRange || 'all').toString().replace(/\\s+/g, '');
+  const hasSpecificPages = rawPageRange && rawPageRange.toLowerCase() !== 'all' && /^([0-9,\\-]+|odd|even)$/i.test(rawPageRange);
+  const cleanPrinter = (printerName || '').trim();
+  const ext = path.extname(filePath).toLowerCase();
+  const isImage = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp'].includes(ext);
+
+  console.log('[PRINT] Spooling: "' + (cleanPrinter || 'DEFAULT') + '" (Copies: ' + copies + ', Mode: ' + (isColor ? 'COLOR' : 'BW') + ', Duplex: ' + (isDuplex ? 'DOUBLE' : 'SINGLE') + ', Orientation: ' + rawOrient + ', Scale: ' + scaleMode + ', Pages: ' + (hasSpecificPages ? rawPageRange : 'ALL') + ')');
+
+  if (process.platform === 'win32') {
+    const absolutePath = path.resolve(filePath);
+    const safePath = absolutePath.replace(/'/g, "''");
+    const safePrinter = cleanPrinter.replace(/'/g, "''");
+    const manualDuplex = isManualDuplexPrinter(cleanPrinter);
+
+    if (isImage) {
+      const runImagePass = async (pageEmitCount, driverCopies, duplexEnum) => {
         const landscapeRule = rawOrient === 'LANDSCAPE'
           ? '$script:wantLandscape = $true;'
           : rawOrient === 'PORTRAIT'
@@ -605,7 +864,8 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
           'Add-Type -AssemblyName System.Drawing;',
           '$doc = New-Object System.Drawing.Printing.PrintDocument;',
           'if (' + JSON.stringify(safePrinter) + ' -ne "") { $doc.PrinterSettings.PrinterName = ' + JSON.stringify(safePrinter) + '; }',
-          '$doc.PrinterSettings.Copies = ' + copies + ';',
+          '$doc.PrinterSettings.Copies = ' + driverCopies + ';',
+          '$doc.PrinterSettings.Duplex = [System.Drawing.Printing.Duplex]::' + duplexEnum + ';',
           '$doc.DefaultPageSettings.Color = ' + (isColor ? '$true' : '$false') + ';',
           '$doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12);',
           '$doc.PrinterSettings.DefaultPageSettings.Color = ' + (isColor ? '$true' : '$false') + ';',
@@ -615,6 +875,7 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
           landscapeRule,
           '$doc.DefaultPageSettings.Landscape = $script:wantLandscape;',
           '$doc.PrinterSettings.DefaultPageSettings.Landscape = $script:wantLandscape;',
+          '$script:pagesRemaining = ' + pageEmitCount + ';',
           '$doc.add_QueryPageSettings({ param($s, $e); $e.PageSettings.Landscape = $script:wantLandscape; $e.PageSettings.Color = ' + (isColor ? '$true' : '$false') + '; $e.PageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12); });',
           '$doc.add_PrintPage({',
           '  param($s, $e);',
@@ -631,7 +892,8 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
           '    $y = $b.Y + [int](($b.Height - $h) / 2);',
           '    $e.Graphics.DrawImage($script:img, $x, $y, $w, $h);',
           '  }',
-          '  $e.HasMorePages = $false;',
+          '  $script:pagesRemaining--;',
+          '  $e.HasMorePages = ($script:pagesRemaining -gt 0);',
           '});',
           '$doc.Print();',
           '$doc.Dispose();',
@@ -639,50 +901,124 @@ function sendToPrinter(filePath, printerName, printConfig = {}) {
         ].join('\\n');
 
         const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
-        exec('powershell -NoProfile -EncodedCommand ' + encoded, { windowsHide: true }, (err) => {
-          if (err) {
-            exec('mspaint.exe /pt "' + safePath + '" "' + safePrinter + '"', { windowsHide: true }, () => resolve(true));
-          } else {
-            console.log('[AGENT] Image spooled successfully to ' + (safePrinter || 'default printer'));
-            resolve(true);
+        const { err } = await execAsync('powershell -NoProfile -EncodedCommand ' + encoded);
+        if (err) {
+          await execAsync('mspaint.exe /pt "' + safePath + '" "' + safePrinter + '"');
+        }
+      };
+
+      if (isDuplex && copies >= 2) {
+        if (manualDuplex) {
+          const frontCopies = Math.ceil(copies / 2);
+          const backCopies = Math.floor(copies / 2);
+          console.log('[DUPLEX] Manual-duplex printer (' + cleanPrinter + '). Pass 1 printing ' + frontCopies + ' front page(s)...');
+          await runImagePass(frontCopies, 1, 'Simplex');
+          if (backCopies > 0) {
+            await promptManualFlip('Side 1 printed (' + frontCopies + ' page(s)). Flip sheet(s) & reload tray for Side 2 (' + backCopies + ' page(s)).');
+            await runImagePass(backCopies, 1, 'Simplex');
           }
-        });
-        return;
+        } else {
+          const hwDuplex = rawOrient === 'LANDSCAPE' ? 'Horizontal' : 'Vertical';
+          await runImagePass(copies, 1, hwDuplex);
+        }
+      } else {
+        await runImagePass(1, copies, 'Simplex');
       }
 
-      const sumatraPath = path.join(__dirname, 'SumatraPDF.exe');
-      if (fs.existsSync(sumatraPath)) {
-        const effectivePdfOrient = rawOrient === 'AUTO' ? detectedOrient : rawOrient;
-        const orientSetting = effectivePdfOrient === 'LANDSCAPE' ? ',landscape' : effectivePdfOrient === 'PORTRAIT' ? ',portrait' : '';
-        const pageRangeSetting = hasSpecificPages ? ',' + rawPageRange.toLowerCase() : '';
-        const settings = 'copies=' + copies + ',' + (isColor ? 'color' : 'monochrome') + ',' + (isDuplex ? 'duplex' : 'simplex') + ',' + scaleMode + orientSetting + pageRangeSetting;
-        const cmd = cleanPrinter
-          ? '"' + sumatraPath + '" -print-to "' + cleanPrinter + '" -print-settings "' + settings + '" -silent "' + absolutePath + '"'
-          : '"' + sumatraPath + '" -print-to-default -print-settings "' + settings + '" -silent "' + absolutePath + '"';
-
-        console.log('[ENGINE] Executing hardware spool...');
-        exec(cmd, { windowsHide: true, timeout: 45000 }, (err) => {
-          if (err) console.warn('[AGENT] SumatraPDF notice: ' + err.message);
-          else console.log('[AGENT] Document successfully queued in physical printer spooler.');
-          resolve(true);
-        });
-        return;
-      }
-
-      const psPrint = cleanPrinter
-        ? 'powershell -NoProfile -Command "Start-Process -FilePath ' + JSON.stringify(safePath) + ' -Verb PrintTo -ArgumentList ' + JSON.stringify(safePrinter) + ' -PassThru | ForEach-Object { Start-Sleep -Seconds 3; if (!$_.HasExited) { $_.Kill() } }"'
-        : 'powershell -NoProfile -Command "Start-Process -FilePath ' + JSON.stringify(safePath) + ' -Verb Print -PassThru | ForEach-Object { Start-Sleep -Seconds 3; if (!$_.HasExited) { $_.Kill() } }"';
-
-      exec(psPrint, { windowsHide: true }, () => resolve(true));
-    } else {
-      const lpOrient = rawOrient === 'LANDSCAPE' ? ' -o landscape' : rawOrient === 'PORTRAIT' ? ' -o portrait' : '';
-      const lpPages = hasSpecificPages && /^[0-9,\\-]+$/.test(rawPageRange) ? ' -P "' + rawPageRange + '"' : '';
-      const lpCommand = cleanPrinter
-        ? 'lp -d "' + cleanPrinter + '" -n ' + copies + lpOrient + lpPages + ' "' + filePath + '"'
-        : 'lp -n ' + copies + lpOrient + lpPages + ' "' + filePath + '"';
-      exec(lpCommand, () => resolve(true));
+      console.log('[AGENT] Image spooled successfully to ' + (safePrinter || 'default printer'));
+      return true;
     }
-  });
+
+    const sumatraPath = path.join(__dirname, 'SumatraPDF.exe');
+    if (fs.existsSync(sumatraPath)) {
+      const effectivePdfOrient = rawOrient === 'AUTO' ? detectedOrient : rawOrient;
+      const orientSetting = effectivePdfOrient === 'LANDSCAPE' ? ',landscape' : effectivePdfOrient === 'PORTRAIT' ? ',portrait' : '';
+      const colorSetting = isColor ? 'color' : 'monochrome';
+
+      if (isDuplex && manualDuplex) {
+        const totalPages = getPdfPageCountSafe(absolutePath, printConfig);
+        const selectedPages = expandPageRange(rawPageRange, totalPages);
+        if (selectedPages.length >= 2) {
+          const frontPages = [];
+          const backPages = [];
+          for (let i = 0; i < selectedPages.length; i++) {
+            if (i % 2 === 0) frontPages.push(selectedPages[i]);
+            else backPages.push(selectedPages[i]);
+          }
+          const frontRange = compressPageNumbers(frontPages);
+          const backRange = compressPageNumbers(backPages);
+
+          const frontSettings = 'copies=' + copies + ',' + colorSetting + ',simplex,' + scaleMode + orientSetting + ',' + frontRange;
+          const frontCmd = cleanPrinter
+            ? '"' + sumatraPath + '" -print-to "' + cleanPrinter + '" -print-settings "' + frontSettings + '" -silent "' + absolutePath + '"'
+            : '"' + sumatraPath + '" -print-to-default -print-settings "' + frontSettings + '" -silent "' + absolutePath + '"';
+          console.log('[DUPLEX] Manual-duplex Pass 1: Side 1 pages [' + frontRange + ']');
+          await execAsync(frontCmd, { timeout: 60000 });
+
+          if (backRange) {
+            await promptManualFlip('Side 1 printed (Pages: ' + frontRange + '). Flip stack & reload tray for Side 2 (Pages: ' + backRange + ').');
+            const backSettings = 'copies=' + copies + ',' + colorSetting + ',simplex,' + scaleMode + orientSetting + ',' + backRange;
+            const backCmd = cleanPrinter
+              ? '"' + sumatraPath + '" -print-to "' + cleanPrinter + '" -print-settings "' + backSettings + '" -silent "' + absolutePath + '"'
+              : '"' + sumatraPath + '" -print-to-default -print-settings "' + backSettings + '" -silent "' + absolutePath + '"';
+            console.log('[DUPLEX] Manual-duplex Pass 2: Side 2 pages [' + backRange + ']');
+            await execAsync(backCmd, { timeout: 60000 });
+          }
+          console.log('[AGENT] Both-side manual duplex PDF print completed.');
+          return true;
+        } else if (totalPages === 0 && !hasSpecificPages) {
+          const frontSettings = 'copies=' + copies + ',' + colorSetting + ',simplex,' + scaleMode + orientSetting + ',odd';
+          const frontCmd = cleanPrinter
+            ? '"' + sumatraPath + '" -print-to "' + cleanPrinter + '" -print-settings "' + frontSettings + '" -silent "' + absolutePath + '"'
+            : '"' + sumatraPath + '" -print-to-default -print-settings "' + frontSettings + '" -silent "' + absolutePath + '"';
+          console.log('[DUPLEX] Manual-duplex Pass 1: Odd pages');
+          await execAsync(frontCmd, { timeout: 60000 });
+          await promptManualFlip('Odd pages printed. Flip stack & reload tray for Even pages.');
+          const backSettings = 'copies=' + copies + ',' + colorSetting + ',simplex,' + scaleMode + orientSetting + ',even';
+          const backCmd = cleanPrinter
+            ? '"' + sumatraPath + '" -print-to "' + cleanPrinter + '" -print-settings "' + backSettings + '" -silent "' + absolutePath + '"'
+            : '"' + sumatraPath + '" -print-to-default -print-settings "' + backSettings + '" -silent "' + absolutePath + '"';
+          console.log('[DUPLEX] Manual-duplex Pass 2: Even pages');
+          await execAsync(backCmd, { timeout: 60000 });
+          console.log('[AGENT] Both-side manual duplex PDF print completed.');
+          return true;
+        }
+      }
+
+      const duplexSetting = isDuplex
+        ? (effectivePdfOrient === 'LANDSCAPE' ? 'duplexshort' : 'duplexlong')
+        : 'simplex';
+      const pageRangeSetting = hasSpecificPages ? ',' + rawPageRange.toLowerCase() : '';
+      const settings = 'copies=' + copies + ',' + colorSetting + ',' + duplexSetting + ',' + scaleMode + orientSetting + pageRangeSetting;
+      const cmd = cleanPrinter
+        ? '"' + sumatraPath + '" -print-to "' + cleanPrinter + '" -print-settings "' + settings + '" -silent "' + absolutePath + '"'
+        : '"' + sumatraPath + '" -print-to-default -print-settings "' + settings + '" -silent "' + absolutePath + '"';
+
+      console.log('[ENGINE] Executing hardware spool...');
+      const { err } = await execAsync(cmd, { timeout: 60000 });
+      if (err) console.warn('[AGENT] SumatraPDF notice: ' + err.message);
+      else console.log('[AGENT] Document successfully queued in physical printer spooler.');
+      return true;
+    }
+
+    const psPrint = cleanPrinter
+      ? 'powershell -NoProfile -Command "Start-Process -FilePath ' + JSON.stringify(safePath) + ' -Verb PrintTo -ArgumentList ' + JSON.stringify(safePrinter) + ' -PassThru | ForEach-Object { Start-Sleep -Seconds 3; if (!$_.HasExited) { $_.Kill() } }"'
+      : 'powershell -NoProfile -Command "Start-Process -FilePath ' + JSON.stringify(safePath) + ' -Verb Print -PassThru | ForEach-Object { Start-Sleep -Seconds 3; if (!$_.HasExited) { $_.Kill() } }"';
+
+    await execAsync(psPrint);
+    return true;
+  } else {
+    const lpOrient = rawOrient === 'LANDSCAPE' ? ' -o landscape' : rawOrient === 'PORTRAIT' ? ' -o portrait' : '';
+    const lpDuplex = isDuplex
+      ? (rawOrient === 'LANDSCAPE' ? ' -o sides=two-sided-short-edge' : ' -o sides=two-sided-long-edge')
+      : ' -o sides=one-sided';
+    const lpPages = hasSpecificPages && /^[0-9,\\-]+$/.test(rawPageRange) ? ' -P "' + rawPageRange + '"' : '';
+    const lpCommand = cleanPrinter
+      ? 'lp -d "' + cleanPrinter + '" -n ' + copies + lpDuplex + lpOrient + lpPages + ' "' + filePath + '"'
+      : 'lp -n ' + copies + lpDuplex + lpOrient + lpPages + ' "' + filePath + '"';
+    await execAsync(lpCommand);
+    return true;
+  }
 }
 
 async function pollPrintJobs() {

@@ -124,11 +124,97 @@ function Send-Heartbeat {
     }
 }
 
+function Expand-PageRange([string]$rawRange, [int]$totalPages) {
+    $clean = if ($rawRange) { ($rawRange -replace '\s+', '').ToLower() } else { "all" }
+    if ($totalPages -le 0) { return @() }
+    if ($clean -eq "" -or $clean -eq "all") { return @(1..$totalPages) }
+    if ($clean -eq "odd") { return @(1..$totalPages | Where-Object { $_ % 2 -eq 1 }) }
+    if ($clean -eq "even") { return @(1..$totalPages | Where-Object { $_ % 2 -eq 0 }) }
+    $set = New-Object 'System.Collections.Generic.HashSet[int]'
+    foreach ($part in ($clean -split ',')) {
+        if ($part -match '^(\d+)-(\d+)$') {
+            $a = [int]$matches[1]; $b = [int]$matches[2]
+            $lo = [Math]::Max(1, [Math]::Min($a, $b))
+            $hi = [Math]::Min($totalPages, [Math]::Max($a, $b))
+            for ($p = $lo; $p -le $hi; $p++) { [void]$set.Add($p) }
+        } elseif ($part -match '^\d+$') {
+            $n = [int]$part
+            if ($n -ge 1 -and $n -le $totalPages) { [void]$set.Add($n) }
+        }
+    }
+    return @($set | Sort-Object)
+}
+
+function Compress-PageNumbers([int[]]$nums) {
+    if (-not $nums -or $nums.Count -eq 0) { return "" }
+    $sorted = @($nums | Sort-Object -Unique)
+    $parts = @()
+    $start = $sorted[0]; $prev = $sorted[0]
+    for ($i = 1; $i -lt $sorted.Count; $i++) {
+        if ($sorted[$i] -eq ($prev + 1)) {
+            $prev = $sorted[$i]
+        } else {
+            $parts += if ($start -eq $prev) { "$start" } else { "$start-$prev" }
+            $start = $sorted[$i]; $prev = $sorted[$i]
+        }
+    }
+    $parts += if ($start -eq $prev) { "$start" } else { "$start-$prev" }
+    return ($parts -join ",")
+}
+
+function Test-ManualDuplexPrinter([string]$printerName) {
+    if (-not $printerName) { return $false }
+    if ($printerName -match '(?i)(canon\s*(g[1-4]\d{3}|pixma\s*g|e[45]\d{2}|mg2\d{3}|ip\d{4})|hp\s*(deskjet\s*[12]|ink\s*tank\s*[34])|epson\s*(l[1-5]\d{2}|ecotank\s*l[1-3]))') {
+        return $true
+    }
+    try {
+        Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
+        $ps = New-Object System.Drawing.Printing.PrinterSettings
+        $ps.PrinterName = $printerName
+        if (-not $ps.CanDuplex) { return $true }
+    } catch {}
+    return $false
+}
+
+function Request-ManualFlip([string]$message) {
+    try { [console]::beep(900, 220); Start-Sleep -Milliseconds 120; [console]::beep(1150, 260) } catch {}
+    Write-Host ""
+    Write-Host "================ MANUAL BOTH-SIDE PRINT ================" -ForegroundColor Yellow
+    Write-Host $message -ForegroundColor White
+    Write-Host "========================================================" -ForegroundColor Yellow
+    if ([Environment]::UserInteractive) {
+        Read-Host "Flip pages & reload paper tray, then press ENTER to print Side 2" | Out-Null
+    } else {
+        Start-Sleep -Seconds 20
+    }
+}
+
+function Get-PdfPageCountSafe([string]$pdfPath, $printConfig) {
+    if ($printConfig -and $printConfig.pageCount -and ([int]$printConfig.pageCount -gt 0)) {
+        return [int]$printConfig.pageCount
+    }
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($pdfPath)
+        $text = [System.Text.Encoding]::ASCII.GetString($bytes)
+        $pageMatches = [regex]::Matches($text, '/Type\s*/Page(?![sS])\b')
+        if ($pageMatches.Count -gt 0) { return $pageMatches.Count }
+        $countMatches = [regex]::Matches($text, '/Count\s+(\d+)')
+        $maxCount = 0
+        foreach ($m in $countMatches) {
+            $c = [int]$m.Groups[1].Value
+            if ($c -gt $maxCount) { $maxCount = $c }
+        }
+        return $maxCount
+    } catch {
+        return 0
+    }
+}
+
 # 4. Silent Print Spooling Function
 function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfig) {
     $copies = if ($printConfig.copies) { [int]$printConfig.copies } else { 1 }
     $mode = if ($printConfig.colorMode) { $printConfig.colorMode } else { "BW" }
-    $side = if ($printConfig.printSide) { $printConfig.printSide } else { "SINGLE" }
+    $side = if ($printConfig.printSide) { $printConfig.printSide.ToString().ToUpper() } else { "SINGLE" }
     $rawOrient = if ($printConfig.orientation) { $printConfig.orientation.ToString().ToUpper() } else { "AUTO" }
     $detectedOrient = if ($printConfig.detectedOrientation) { $printConfig.detectedOrientation.ToString().ToUpper() } else { "PORTRAIT" }
     $notesStr = if ($printConfig.notes) { $printConfig.notes.ToString() } else { "" }
@@ -137,6 +223,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
     $hasSpecificPages = ($rawPageRange -ne "" -and $rawPageRange.ToLower() -ne "all" -and $rawPageRange -match '^([0-9,\-]+|odd|even)$')
     $ext = [System.IO.Path]::GetExtension($filePath).ToLower()
     $cleanPath = (Resolve-Path $filePath).Path
+    $isManualDuplex = Test-ManualDuplexPrinter $printerName
     
     # Auto-recover printer to ONLINE if Windows marked it offline
     try {
@@ -154,15 +241,8 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
     if ($ext -in @('.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp')) {
         try {
             Add-Type -AssemblyName System.Drawing
-            $printDoc = New-Object System.Drawing.Printing.PrintDocument
-            $printDoc.PrinterSettings.PrinterName = $printerName
-            $printDoc.PrinterSettings.Copies = $copies
             $isColorBool = ($mode -ne "BW" -and $mode -ne "MONOCHROME")
-            $printDoc.DefaultPageSettings.Color = $isColorBool
-            $printDoc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
-            $printDoc.PrinterSettings.DefaultPageSettings.Color = $isColorBool
-            $printDoc.PrinterSettings.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
-            
+
             $script:printTargetImage = [System.Drawing.Image]::FromFile($cleanPath)
             try {
                 $orientProp = $script:printTargetImage.PropertyItems | Where-Object { $_.Id -eq 0x0112 } | Select-Object -First 1
@@ -181,42 +261,76 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
             } else {
                 $script:wantLandscape = ($script:printTargetImage.Width -gt $script:printTargetImage.Height)
             }
-            $printDoc.DefaultPageSettings.Landscape = $script:wantLandscape
-            $printDoc.PrinterSettings.DefaultPageSettings.Landscape = $script:wantLandscape
             $script:wantColorPrint = $isColorBool
 
-            $printDoc.add_QueryPageSettings({
-                param($src, $e)
-                $e.PageSettings.Landscape = $script:wantLandscape
-                $e.PageSettings.Color = $script:wantColorPrint
-                $e.PageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
-            })
-            
-            $printDoc.add_PrintPage({
-                param($src, $e)
-                if ($script:printTargetImage) {
-                    $bounds = $e.MarginBounds
-                    if ($script:wantLandscape -and $bounds.Height -gt $bounds.Width -and $script:printTargetImage.Width -gt $script:printTargetImage.Height) {
-                        $script:printTargetImage.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone)
-                    } elseif (-not $script:wantLandscape -and $bounds.Width -gt $bounds.Height -and $script:printTargetImage.Height -gt $script:printTargetImage.Width) {
-                        $script:printTargetImage.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone)
+            $runImagePrint = {
+                param([int]$pageEmitCount, [int]$driverCopies, [System.Drawing.Printing.Duplex]$duplexMode)
+                $printDoc = New-Object System.Drawing.Printing.PrintDocument
+                $printDoc.PrinterSettings.PrinterName = $printerName
+                $printDoc.PrinterSettings.Copies = $driverCopies
+                $printDoc.PrinterSettings.Duplex = $duplexMode
+                $printDoc.DefaultPageSettings.Color = $isColorBool
+                $printDoc.DefaultPageSettings.Landscape = $script:wantLandscape
+                $printDoc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
+                $printDoc.PrinterSettings.DefaultPageSettings.Color = $isColorBool
+                $printDoc.PrinterSettings.DefaultPageSettings.Landscape = $script:wantLandscape
+                $printDoc.PrinterSettings.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
+
+                $script:imgPagesRemaining = $pageEmitCount
+
+                $printDoc.add_QueryPageSettings({
+                    param($src, $e)
+                    $e.PageSettings.Landscape = $script:wantLandscape
+                    $e.PageSettings.Color = $script:wantColorPrint
+                    $e.PageSettings.Margins = New-Object System.Drawing.Printing.Margins(12, 12, 12, 12)
+                })
+
+                $printDoc.add_PrintPage({
+                    param($src, $e)
+                    if ($script:printTargetImage) {
+                        $bounds = $e.MarginBounds
+                        if ($script:wantLandscape -and $bounds.Height -gt $bounds.Width -and $script:printTargetImage.Width -gt $script:printTargetImage.Height) {
+                            $script:printTargetImage.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone)
+                        } elseif (-not $script:wantLandscape -and $bounds.Width -gt $bounds.Height -and $script:printTargetImage.Height -gt $script:printTargetImage.Width) {
+                            $script:printTargetImage.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone)
+                        }
+                        $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                        $e.Graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                        $imgW = $script:printTargetImage.Width
+                        $imgH = $script:printTargetImage.Height
+                        $scale = [Math]::Min($bounds.Width / $imgW, $bounds.Height / $imgH)
+                        $w = [int]($imgW * $scale)
+                        $h = [int]($imgH * $scale)
+                        $x = $bounds.X + [int](($bounds.Width - $w) / 2)
+                        $y = $bounds.Y + [int](($bounds.Height - $h) / 2)
+                        $e.Graphics.DrawImage($script:printTargetImage, $x, $y, $w, $h)
                     }
-                    $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-                    $e.Graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-                    $imgW = $script:printTargetImage.Width
-                    $imgH = $script:printTargetImage.Height
-                    $scale = [Math]::Min($bounds.Width / $imgW, $bounds.Height / $imgH)
-                    $w = [int]($imgW * $scale)
-                    $h = [int]($imgH * $scale)
-                    $x = $bounds.X + [int](($bounds.Width - $w) / 2)
-                    $y = $bounds.Y + [int](($bounds.Height - $h) / 2)
-                    $e.Graphics.DrawImage($script:printTargetImage, $x, $y, $w, $h)
+                    $script:imgPagesRemaining--
+                    $e.HasMorePages = ($script:imgPagesRemaining -gt 0)
+                })
+
+                $printDoc.Print()
+                $printDoc.Dispose()
+            }
+
+            if ($side -eq "DOUBLE" -and $copies -ge 2) {
+                if ($isManualDuplex) {
+                    $frontCopies = [int][Math]::Ceiling($copies / 2.0)
+                    $backCopies = [int][Math]::Floor($copies / 2.0)
+                    Write-Host ("[DUPLEX] Manual-duplex printer detected ($printerName). Printing $frontCopies front copy(s) first...") -ForegroundColor Yellow
+                    & $runImagePrint $frontCopies 1 ([System.Drawing.Printing.Duplex]::Simplex)
+                    if ($backCopies -gt 0) {
+                        Request-ManualFlip ("Side 1 printed ($frontCopies page(s)). Flip sheet(s) & reload tray to print Side 2 ($backCopies page(s)).")
+                        & $runImagePrint $backCopies 1 ([System.Drawing.Printing.Duplex]::Simplex)
+                    }
+                } else {
+                    $hwDuplex = if ($script:wantLandscape) { [System.Drawing.Printing.Duplex]::Horizontal } else { [System.Drawing.Printing.Duplex]::Vertical }
+                    & $runImagePrint $copies 1 $hwDuplex
                 }
-                $e.HasMorePages = $false
-            })
-            
-            $printDoc.Print()
-            $printDoc.Dispose()
+            } else {
+                & $runImagePrint 1 $copies ([System.Drawing.Printing.Duplex]::Simplex)
+            }
+
             if ($script:printTargetImage) {
                 $script:printTargetImage.Dispose()
                 $script:printTargetImage = $null
@@ -240,11 +354,49 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
     if (Test-Path $sumatraExe) {
         try {
             $effectivePdfOrient = if ($rawOrient -eq "AUTO") { $detectedOrient } else { $rawOrient }
-            $settings = "copies=" + $copies
-            if ($mode -eq "COLOR") { $settings += ",color" } else { $settings += ",monochrome" }
-            if ($side -eq "DOUBLE") { $settings += ",duplex" } else { $settings += ",simplex" }
-            $settings += "," + $scaleMode
-            if ($effectivePdfOrient -eq "LANDSCAPE") { $settings += ",landscape" } elseif ($effectivePdfOrient -eq "PORTRAIT") { $settings += ",portrait" }
+            $colorSetting = if ($mode -eq "COLOR") { "color" } else { "monochrome" }
+            $orientArg = if ($effectivePdfOrient -eq "LANDSCAPE") { ",landscape" } elseif ($effectivePdfOrient -eq "PORTRAIT") { ",portrait" } else { "" }
+
+            if ($side -eq "DOUBLE" -and $isManualDuplex) {
+                $totalPages = Get-PdfPageCountSafe $cleanPath $printConfig
+                $selectedPages = Expand-PageRange $rawPageRange $totalPages
+                if ($selectedPages.Count -ge 2) {
+                    $frontPages = @(); $backPages = @()
+                    for ($idx = 0; $idx -lt $selectedPages.Count; $idx++) {
+                        if ($idx % 2 -eq 0) { $frontPages += $selectedPages[$idx] } else { $backPages += $selectedPages[$idx] }
+                    }
+                    $frontRange = Compress-PageNumbers $frontPages
+                    $backRange = Compress-PageNumbers $backPages
+                    Write-Host ("[DUPLEX] Manual-duplex printer ($printerName) Pass 1: Side 1 pages [$frontRange]") -ForegroundColor Yellow
+                    $frontSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + "," + $frontRange
+                    Start-Process -FilePath $sumatraExe -ArgumentList "-print-to `"$printerName`" -print-settings `"$frontSettings`" -silent `"$cleanPath`"" -Wait -WindowStyle Hidden
+                    if ($backRange) {
+                        Request-ManualFlip ("Side 1 printed (Pages: $frontRange). Flip printed stack & put back in tray for Side 2 (Pages: $backRange).")
+                        Write-Host ("[DUPLEX] Manual-duplex Pass 2: Side 2 pages [$backRange]") -ForegroundColor Yellow
+                        $backSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + "," + $backRange
+                        Start-Process -FilePath $sumatraExe -ArgumentList "-print-to `"$printerName`" -print-settings `"$backSettings`" -silent `"$cleanPath`"" -Wait -WindowStyle Hidden
+                    }
+                    Write-Host "   [SUCCESS] PDF both-side manual duplex print completed." -ForegroundColor Green
+                    return
+                } elseif ($totalPages -eq 0 -and (-not $hasSpecificPages)) {
+                    Write-Host ("[DUPLEX] Manual-duplex printer ($printerName) Pass 1: Odd pages") -ForegroundColor Yellow
+                    $frontSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + ",odd"
+                    Start-Process -FilePath $sumatraExe -ArgumentList "-print-to `"$printerName`" -print-settings `"$frontSettings`" -silent `"$cleanPath`"" -Wait -WindowStyle Hidden
+                    Request-ManualFlip "Odd pages printed. Flip printed stack & reload tray for Even pages."
+                    Write-Host ("[DUPLEX] Manual-duplex Pass 2: Even pages") -ForegroundColor Yellow
+                    $backSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + ",even"
+                    Start-Process -FilePath $sumatraExe -ArgumentList "-print-to `"$printerName`" -print-settings `"$backSettings`" -silent `"$cleanPath`"" -Wait -WindowStyle Hidden
+                    Write-Host "   [SUCCESS] PDF both-side manual duplex print completed." -ForegroundColor Green
+                    return
+                }
+            }
+
+            $duplexSetting = if ($side -eq "DOUBLE") {
+                if ($effectivePdfOrient -eq "LANDSCAPE") { "duplexshort" } else { "duplexlong" }
+            } else {
+                "simplex"
+            }
+            $settings = "copies=" + $copies + "," + $colorSetting + "," + $duplexSetting + "," + $scaleMode + $orientArg
             if ($hasSpecificPages) { $settings += "," + $rawPageRange.ToLower() }
 
             Start-Process -FilePath $sumatraExe -ArgumentList "-print-to `"$printerName`" -print-settings `"$settings`" -silent `"$cleanPath`"" -Wait -WindowStyle Hidden

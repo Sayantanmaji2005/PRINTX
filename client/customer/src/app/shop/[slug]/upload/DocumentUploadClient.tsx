@@ -1727,6 +1727,11 @@ export default function DocumentUploadAndPrintFlowPage() {
                       </span>
                     )}
                   </label>
+                  {printSide === 'DOUBLE' && selectedPageNumbers.length === 1 && copies === 1 && (
+                    <div className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-300 px-2.5 py-1.5 rounded-xl">
+                      Note: Only 1 page selected. Upload a 2+ page document or set Copies to 2+ for front &amp; back printing.
+                    </div>
+                  )}
 
                   <div className="pt-2 border-t-2 border-slate-100">
                     <label className="block text-xs font-black text-slate-950 mb-2">Orientation:</label>
