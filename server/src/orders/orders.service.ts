@@ -2,7 +2,9 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  InternalServerErrorException,
 } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { PrismaService } from '../database/prisma.service';
 import {
   PaperSize,
@@ -317,7 +319,154 @@ export class OrdersService {
     };
   }
 
+  private getRazorpayCredentials(): { keyId: string; keySecret: string } {
+    const keyId =
+      process.env.RAZORPAY_KEY_ID || process.env.PAYMENT_KEY_ID || '';
+    const keySecret =
+      process.env.RAZORPAY_KEY_SECRET || process.env.PAYMENT_KEY_SECRET || '';
+
+    if (
+      !keyId ||
+      !keySecret ||
+      keyId.includes('demo_key') ||
+      keySecret.includes('demo_secret')
+    ) {
+      throw new InternalServerErrorException(
+        'Razorpay API credentials are not configured on the server (set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET).',
+      );
+    }
+
+    return { keyId, keySecret };
+  }
+
+  async createRazorpayOrder(orderNumber: string) {
+    const order = await this.prisma.order.findUnique({
+      where: { orderNumber },
+      include: { shop: true },
+    });
+
+    if (!order) {
+      throw new NotFoundException('Order not found');
+    }
+
+    if (
+      order.paymentStatus === PaymentStatus.SUCCESS &&
+      order.status === OrderStatus.PAID
+    ) {
+      throw new BadRequestException('Order is already paid');
+    }
+
+    const { keyId, keySecret } = this.getRazorpayCredentials();
+    const amountPaise = Math.max(100, Math.round((order.total || 1) * 100));
+    const basicAuth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+
+    const response = await fetch('https://api.razorpay.com/v1/orders', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Basic ${basicAuth}`,
+      },
+      body: JSON.stringify({
+        amount: amountPaise,
+        currency: 'INR',
+        receipt: order.orderNumber,
+        notes: {
+          orderNumber: order.orderNumber,
+          shopId: order.shopId,
+          shopName: order.shop.name,
+        },
+      }),
+    });
+
+    const rzpBody: any = await response.json();
+    if (!response.ok || !rzpBody?.id) {
+      throw new BadRequestException(
+        rzpBody?.error?.description ||
+          'Failed to initialize Razorpay payment order',
+      );
+    }
+
+    return {
+      keyId,
+      razorpayOrderId: rzpBody.id,
+      amount: rzpBody.amount,
+      currency: rzpBody.currency || 'INR',
+      orderNumber: order.orderNumber,
+      shopName: order.shop.name,
+    };
+  }
+
+  async verifyRazorpayPayment(
+    orderNumber: string,
+    dto: {
+      razorpay_order_id: string;
+      razorpay_payment_id: string;
+      razorpay_signature: string;
+    },
+  ) {
+    if (
+      !dto?.razorpay_order_id ||
+      !dto?.razorpay_payment_id ||
+      !dto?.razorpay_signature
+    ) {
+      throw new BadRequestException('Incomplete Razorpay verification payload');
+    }
+
+    const { keySecret } = this.getRazorpayCredentials();
+    const expectedSignature = crypto
+      .createHmac('sha256', keySecret)
+      .update(`${dto.razorpay_order_id}|${dto.razorpay_payment_id}`)
+      .digest('hex');
+
+    const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+    const actualBuf = Buffer.from(dto.razorpay_signature, 'utf8');
+    const isValid =
+      expectedBuf.length === actualBuf.length &&
+      crypto.timingSafeEqual(expectedBuf, actualBuf);
+
+    if (!isValid) {
+      throw new BadRequestException(
+        'Invalid Razorpay payment signature verification failed',
+      );
+    }
+
+    return this.confirmOrderAndQueuePrint(orderNumber, {
+      provider: PaymentProvider.RAZORPAY,
+      providerOrderId: dto.razorpay_order_id,
+      providerPaymentId: dto.razorpay_payment_id,
+      methodLabel: 'RAZORPAY',
+    });
+  }
+
+  async confirmCodOrder(orderNumber: string) {
+    const txId = `COD-${orderNumber}-${Date.now().toString().slice(-6)}`;
+    return this.confirmOrderAndQueuePrint(orderNumber, {
+      provider: PaymentProvider.DEMO,
+      providerPaymentId: txId,
+      methodLabel: 'COD',
+    });
+  }
+
   async markOrderPaid(orderNumber: string, transactionId?: string) {
+    const txId =
+      transactionId ||
+      `TXN-UPI-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    return this.confirmOrderAndQueuePrint(orderNumber, {
+      provider: PaymentProvider.PHONEPE,
+      providerPaymentId: txId,
+      methodLabel: 'UPI',
+    });
+  }
+
+  private async confirmOrderAndQueuePrint(
+    orderNumber: string,
+    paymentInfo: {
+      provider: PaymentProvider;
+      providerOrderId?: string;
+      providerPaymentId: string;
+      methodLabel: string;
+    },
+  ) {
     const order = await this.prisma.order.findUnique({
       where: { orderNumber },
       include: {
@@ -330,11 +479,13 @@ export class OrdersService {
       throw new NotFoundException('Order not found');
     }
 
-    if (order.paymentStatus === PaymentStatus.SUCCESS && order.status === OrderStatus.PAID) {
+    if (
+      order.paymentStatus === PaymentStatus.SUCCESS &&
+      order.status === OrderStatus.PAID
+    ) {
       return order;
     }
 
-    const txId = transactionId || `TXN-UPI-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     const paymentIdemKey = `PAY-IDEM-${order.orderNumber}-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
     const jobJobId = `PJ-${order.orderNumber}-${Date.now().toString().slice(-4)}`;
     const printJobIdemKey = `PJ-IDEM-${order.orderNumber}-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
@@ -352,9 +503,11 @@ export class OrdersService {
             amount: order.total,
             currency: 'INR',
             status: PaymentStatus.SUCCESS,
-            provider: PaymentProvider.PHONEPE,
-            providerPaymentId: txId,
+            provider: paymentInfo.provider,
+            providerOrderId: paymentInfo.providerOrderId,
+            providerPaymentId: paymentInfo.providerPaymentId,
             idempotencyKey: paymentIdemKey,
+            rawWebhookData: JSON.stringify({ method: paymentInfo.methodLabel }),
             verifiedAt: new Date(),
           },
         });
@@ -410,19 +563,9 @@ export class OrdersService {
       },
     });
 
-    const upiId = order.shop.upiId || 'printx@upi';
-    const upiIntentUrl = `upi://pay?pa=${upiId}&pn=${encodeURIComponent(order.shop.name)}&am=${order.total}&tn=Order_${order.orderNumber}&cu=INR`;
-    const upiQrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(upiIntentUrl)}`;
-
     return {
       ...updatedOrder,
-      upi: {
-        upiId,
-        payeeName: order.shop.name,
-        amount: order.total,
-        intentUrl: upiIntentUrl,
-        qrCodeUrl: upiQrUrl,
-      },
+      paymentMethod: paymentInfo.methodLabel,
     };
   }
 }

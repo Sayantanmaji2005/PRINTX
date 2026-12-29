@@ -118,6 +118,50 @@ export async function getOrder(orderNumber: string) {
   return json.data;
 }
 
+export async function createRazorpayOrder(orderNumber: string) {
+  const res = await fetch(`${API_BASE_URL}/orders/${orderNumber}/razorpay-order`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.message || 'Failed to create Razorpay order');
+  }
+  return json.data;
+}
+
+export async function verifyRazorpayPayment(
+  orderNumber: string,
+  payload: {
+    razorpay_order_id: string;
+    razorpay_payment_id: string;
+    razorpay_signature: string;
+  }
+) {
+  const res = await fetch(`${API_BASE_URL}/orders/${orderNumber}/razorpay-verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.message || 'Razorpay payment verification failed');
+  }
+  return json.data;
+}
+
+export async function confirmCodOrder(orderNumber: string) {
+  const res = await fetch(`${API_BASE_URL}/orders/${orderNumber}/cod`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.message || 'Failed to confirm Cash on Counter order');
+  }
+  return json.data;
+}
+
 export async function simulateOrderPayment(orderNumber: string) {
   const res = await fetch(`${API_BASE_URL}/orders/${orderNumber}/pay-simulate`, {
     method: 'POST',

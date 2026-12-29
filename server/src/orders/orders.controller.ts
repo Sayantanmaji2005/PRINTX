@@ -43,6 +43,47 @@ export class OrdersController {
   }
 
   @Public()
+  @Post(':orderNumber/razorpay-order')
+  async createRazorpayOrder(@Param('orderNumber') orderNumber: string) {
+    const data = await this.ordersService.createRazorpayOrder(orderNumber);
+    return {
+      message: 'Razorpay order created successfully',
+      data,
+    };
+  }
+
+  @Public()
+  @Post(':orderNumber/razorpay-verify')
+  async verifyRazorpayPayment(
+    @Param('orderNumber') orderNumber: string,
+    @Body()
+    body: {
+      razorpay_order_id: string;
+      razorpay_payment_id: string;
+      razorpay_signature: string;
+    },
+  ) {
+    const order = await this.ordersService.verifyRazorpayPayment(
+      orderNumber,
+      body,
+    );
+    return {
+      message: 'Razorpay payment verified and sent to printer queue',
+      data: order,
+    };
+  }
+
+  @Public()
+  @Post(':orderNumber/cod')
+  async confirmCodOrder(@Param('orderNumber') orderNumber: string) {
+    const order = await this.ordersService.confirmCodOrder(orderNumber);
+    return {
+      message: 'COD order confirmed and sent to Xerox shop printer queue',
+      data: order,
+    };
+  }
+
+  @Public()
   @Post(':orderNumber/pay-simulate')
   async paySimulate(
     @Param('orderNumber') orderNumber: string,
