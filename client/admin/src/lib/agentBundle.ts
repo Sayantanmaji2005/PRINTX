@@ -99,11 +99,32 @@ Write-Host ("[SHOP]   Shop Slug     : " + $shopSlug) -ForegroundColor Green
 Write-Host ("[AGENT]  Agent Name    : " + $agentName) -ForegroundColor Green
 Write-Host ""
 
+function Test-VirtualPrinter([string]$name) {
+    if (-not $name) { return $false }
+    return ($name -match '(?i)(microsoft\\s+print\\s+to\\s+pdf|microsoft\\s+xps|onenote|send\\s+to\\s+onenote|^fax$|adobe\\s+pdf|foxit.*pdf|cutepdf|bullzip|pdfcreator|nitro.*pdf|anydesk)')
+}
+
+function Select-BestPhysicalPrinter($printers, [string]$preferredName) {
+    $physical = @($printers | Where-Object { -not (Test-VirtualPrinter $_.name) })
+    if (-not [string]::IsNullOrWhiteSpace($preferredName)) {
+        $prefTrim = $preferredName.Trim()
+        $matched = $physical | Where-Object { $_.name -ieq $prefTrim } | Select-Object -First 1
+        if ($matched) { return $matched.name }
+        if (-not (Test-VirtualPrinter $prefTrim)) { return $prefTrim }
+    }
+    $chosen = $physical | Where-Object { $_.isDefault -and $_.isOnline } | Select-Object -First 1
+    if (-not $chosen) { $chosen = $physical | Where-Object { $_.isOnline } | Select-Object -First 1 }
+    if (-not $chosen) { $chosen = $physical | Where-Object { $_.isDefault } | Select-Object -First 1 }
+    if (-not $chosen) { $chosen = $physical | Select-Object -First 1 }
+    if ($chosen) { return $chosen.name }
+    return ""
+}
+
 # 2. Function to detect physical printers
 function Get-ShopPrinters {
+    $list = @()
     try {
-        $printers = Get-CimInstance Win32_Printer | Select-Object Name, DriverName, Default, WorkOffline
-        $list = @()
+        $printers = Get-CimInstance Win32_Printer -ErrorAction Stop | Select-Object Name, DriverName, Default, WorkOffline
         foreach ($p in $printers) {
             $list += @{
                 name = $p.Name
@@ -112,38 +133,49 @@ function Get-ShopPrinters {
                 isOnline = -not [bool]$p.WorkOffline
             }
         }
-        return $list
-    } catch {
-        return @(@{
+    } catch {}
+    if ($list.Count -eq 0) {
+        try {
+            Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
+            $pd = New-Object System.Drawing.Printing.PrintDocument
+            $winDef = $pd.PrinterSettings.PrinterName
+            foreach ($n in [System.Drawing.Printing.PrinterSettings]::InstalledPrinters) {
+                $list += @{
+                    name = $n
+                    driverName = "Windows Driver"
+                    isDefault = ($n -eq $winDef)
+                    isOnline = $true
+                }
+            }
+        } catch {}
+    }
+    if ($list.Count -eq 0) {
+        $list += @{
             name = "Default Local Printer"
             driverName = "Generic Driver"
             isDefault = $true
             isOnline = $true
-        })
+        }
     }
+    return $list
 }
 
 $activePrinters = Get-ShopPrinters
+$defaultPrinter = Select-BestPhysicalPrinter $activePrinters $preferredPrinter
 Write-Host ("[HARDWARE] Detected Printers (" + $activePrinters.Count + "):") -ForegroundColor Yellow
-$defaultPrinter = ""
 $idx = 1
 foreach ($p in $activePrinters) {
     $tag = if ($p.isOnline) { "ONLINE" } else { "OFFLINE" }
-    $def = if ($p.isDefault) { " (DEFAULT / ACTIVE)" } else { "" }
-    if ($p.isDefault -and [string]::IsNullOrEmpty($defaultPrinter)) {
-        $defaultPrinter = $p.name
-    }
-    $color = if ($p.isOnline) { [ConsoleColor]::White } else { [ConsoleColor]::DarkYellow }
-    Write-Host ("   " + $idx + ". [" + $tag + "] " + $p.name + $def) -ForegroundColor $color
+    $def = if ($p.name -eq $defaultPrinter) { " (DEFAULT / ACTIVE)" } else { "" }
+    $virt = if (Test-VirtualPrinter $p.name) { " [VIRTUAL - SKIPPED]" } else { "" }
+    $color = if (Test-VirtualPrinter $p.name) { [ConsoleColor]::DarkGray } elseif ($p.isOnline) { [ConsoleColor]::White } else { [ConsoleColor]::DarkYellow }
+    Write-Host ("   " + $idx + ". [" + $tag + "] " + $p.name + $def + $virt) -ForegroundColor $color
     $idx++
 }
 
-if ([string]::IsNullOrEmpty($defaultPrinter) -and $activePrinters.Count -gt 0) {
-    $defaultPrinter = $activePrinters[0].name
-}
-
-if (-not [string]::IsNullOrEmpty($preferredPrinter)) {
-    $defaultPrinter = $preferredPrinter
+if ([string]::IsNullOrWhiteSpace($defaultPrinter)) {
+    Write-Host ""
+    Write-Host "[WARNING] No physical printer selected! Please connect your Canon/Epson/HP printer." -ForegroundColor Red
 }
 
 $targetObj = $activePrinters | Where-Object { $_.name -eq $defaultPrinter } | Select-Object -First 1
@@ -243,6 +275,9 @@ function Request-ManualFlip([string]$message) {
 }
 
 function Get-PdfPageCountSafe([string]$pdfPath, $printConfig) {
+    if ($printConfig -and $printConfig.totalPages -and ([int]$printConfig.totalPages -gt 0)) {
+        return [int]$printConfig.totalPages
+    }
     if ($printConfig -and $printConfig.pageCount -and ([int]$printConfig.pageCount -gt 0)) {
         return [int]$printConfig.pageCount
     }
@@ -265,6 +300,13 @@ function Get-PdfPageCountSafe([string]$pdfPath, $printConfig) {
 
 # 4. Silent Print Spooling Function
 function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfig) {
+    if ([string]::IsNullOrWhiteSpace($printerName) -or (Test-VirtualPrinter $printerName)) {
+        $rePicked = Select-BestPhysicalPrinter (Get-ShopPrinters) $preferredPrinter
+        if ([string]::IsNullOrWhiteSpace($rePicked) -or (Test-VirtualPrinter $rePicked)) {
+            throw ("No physical hardware printer available (refusing virtual printer '" + $printerName + "').")
+        }
+        $printerName = $rePicked
+    }
     $copies = if ($printConfig.copies) { [int]$printConfig.copies } else { 1 }
     $mode = if ($printConfig.colorMode) { $printConfig.colorMode } else { "BW" }
     $side = if ($printConfig.printSide) { $printConfig.printSide.ToString().ToUpper() } else { "SINGLE" }
@@ -590,17 +632,55 @@ let activePrinters = [];
 let defaultPrinterName = '';
 const processingJobs = new Set();
 
+function isVirtualPrinter(name) {
+  if (!name) return false;
+  return /microsoft\\s+print\\s+to\\s+pdf|microsoft\\s+xps|onenote|send\\s+to\\s+onenote|^fax$|adobe\\s+pdf|foxit.*pdf|cutepdf|bullzip|pdfcreator|nitro.*pdf|anydesk/i.test(name);
+}
+
+function selectBestPhysicalPrinter(printers, preferredName) {
+  const list = Array.isArray(printers) ? printers : [];
+  const physical = list.filter((p) => !isVirtualPrinter(p.name));
+  const cleanPref = (preferredName || '').trim();
+  if (cleanPref) {
+    const exactPhys = physical.find((p) => p.name.toLowerCase() === cleanPref.toLowerCase());
+    if (exactPhys) return exactPhys.name;
+    if (!isVirtualPrinter(cleanPref)) return cleanPref;
+  }
+  const best =
+    physical.find((p) => p.isDefault && p.isOnline) ||
+    physical.find((p) => p.isOnline) ||
+    physical.find((p) => p.isDefault) ||
+    physical[0];
+  return best ? best.name : '';
+}
+
 function detectPrinters() {
   return new Promise((resolve) => {
     if (process.platform === 'win32') {
-      const psCommand = 'powershell -NoProfile -Command "Get-CimInstance Win32_Printer | Select-Object Name,DriverName,Default,WorkOffline | ConvertTo-Json"';
-      exec(psCommand, { windowsHide: true }, (err, stdout) => {
+      const psLines = [
+        'Add-Type -AssemblyName System.Drawing;',
+        '$res = @();',
+        'try {',
+        '  $cim = Get-CimInstance Win32_Printer -ErrorAction Stop | Select-Object Name,DriverName,Default,WorkOffline;',
+        '  foreach ($p in $cim) { $res += [pscustomobject]@{ Name=$p.Name; DriverName=$p.DriverName; Default=[bool]$p.Default; WorkOffline=[bool]$p.WorkOffline }; }',
+        '} catch {}',
+        'if ($res.Count -eq 0) {',
+        '  $pd = New-Object System.Drawing.Printing.PrintDocument;',
+        '  $defName = $pd.PrinterSettings.PrinterName;',
+        '  foreach ($n in [System.Drawing.Printing.PrinterSettings]::InstalledPrinters) {',
+        '    $res += [pscustomobject]@{ Name=$n; DriverName="Windows Driver"; Default=($n -eq $defName); WorkOffline=$false };',
+        '  }',
+        '}',
+        '$res | ConvertTo-Json -Compress'
+      ].join(' ');
+      const encoded = Buffer.from(psLines, 'utf16le').toString('base64');
+      exec('powershell -NoProfile -EncodedCommand ' + encoded, { windowsHide: true }, (err, stdout) => {
         if (err || !stdout.trim()) {
           const fallback = [
             { name: 'Default Local Printer', driverName: 'Generic / Text Only', isDefault: true, isOnline: true }
           ];
           activePrinters = fallback;
-          defaultPrinterName = fallback[0].name;
+          defaultPrinterName = selectBestPhysicalPrinter(fallback, config.preferredPrinter);
           return resolve(fallback);
         }
 
@@ -615,8 +695,7 @@ function detectPrinters() {
             isOnline: !p.WorkOffline,
           }));
 
-          const def = activePrinters.find((p) => p.isDefault) || activePrinters[0];
-          defaultPrinterName = config.preferredPrinter || (def ? def.name : '');
+          defaultPrinterName = selectBestPhysicalPrinter(activePrinters, config.preferredPrinter);
           resolve(activePrinters);
         } catch (e) {
           resolve([]);
@@ -793,7 +872,7 @@ function isManualDuplexPrinter(printerName) {
 }
 
 function getPdfPageCountSafe(pdfPath, printConfig = {}) {
-  const cfgPages = parseInt(printConfig.pageCount, 10);
+  const cfgPages = parseInt(printConfig.totalPages || printConfig.pageCount, 10);
   if (cfgPages > 0) return cfgPages;
   try {
     const text = fs.readFileSync(pdfPath).toString('latin1');
@@ -841,7 +920,14 @@ async function sendToPrinter(filePath, printerName, printConfig = {}) {
   const scaleMode = notesStr.includes('ActualSize') ? 'noscale' : notesStr.includes('ShrinkFit') ? 'shrink' : 'fit';
   const rawPageRange = (printConfig.pageRange || 'all').toString().replace(/\\s+/g, '');
   const hasSpecificPages = rawPageRange && rawPageRange.toLowerCase() !== 'all' && /^([0-9,\\-]+|odd|even)$/i.test(rawPageRange);
-  const cleanPrinter = (printerName || '').trim();
+  let cleanPrinter = (printerName || '').trim();
+  if (process.platform === 'win32' && (!cleanPrinter || isVirtualPrinter(cleanPrinter))) {
+    const fallbackPhys = selectBestPhysicalPrinter(activePrinters, config.preferredPrinter);
+    if (!fallbackPhys || isVirtualPrinter(fallbackPhys)) {
+      throw new Error('No physical hardware printer detected (refusing virtual printer "' + (cleanPrinter || 'Windows Default') + '")');
+    }
+    cleanPrinter = fallbackPhys;
+  }
   const ext = path.extname(filePath).toLowerCase();
   const isImage = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp'].includes(ext);
 
@@ -1092,8 +1178,12 @@ async function start() {
   console.log('\\n🖨️ Detected Hardware Printers (' + activePrinters.length + '):');
   activePrinters.forEach((p, idx) => {
     const isDef = p.name === defaultPrinterName ? ' (DEFAULT / ACTIVE)' : '';
-    console.log('   ' + (idx + 1) + '. [' + (p.isOnline ? 'ONLINE' : 'OFFLINE') + '] ' + p.name + isDef);
+    const isVirt = isVirtualPrinter(p.name) ? ' [VIRTUAL - SKIPPED]' : '';
+    console.log('   ' + (idx + 1) + '. [' + (p.isOnline ? 'ONLINE' : 'OFFLINE') + '] ' + p.name + isDef + isVirt);
   });
+  if (!defaultPrinterName) {
+    console.warn('[WARNING] No physical printer selected! Connect your Canon/Epson/HP printer.');
+  }
 
   console.log('\\n🚀 Agent is running and listening for customer print jobs...');
   console.log('   (Keep this window open on your shop computer)\\n');

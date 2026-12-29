@@ -41,21 +41,58 @@ let activePrinters = [];
 let defaultPrinterName = '';
 const processingJobs = new Set();
 
+function isVirtualPrinter(name) {
+  if (!name) return false;
+  return /microsoft\s+print\s+to\s+pdf|microsoft\s+xps|onenote|send\s+to\s+onenote|^fax$|adobe\s+pdf|foxit.*pdf|cutepdf|bullzip|pdfcreator|nitro.*pdf|anydesk/i.test(name);
+}
+
+function selectBestPhysicalPrinter(printers, preferredName) {
+  const list = Array.isArray(printers) ? printers : [];
+  const physical = list.filter((p) => !isVirtualPrinter(p.name));
+  const cleanPref = (preferredName || '').trim();
+  if (cleanPref) {
+    const exactPhys = physical.find((p) => p.name.toLowerCase() === cleanPref.toLowerCase());
+    if (exactPhys) return exactPhys.name;
+    if (!isVirtualPrinter(cleanPref)) return cleanPref;
+  }
+  const best =
+    physical.find((p) => p.isDefault && p.isOnline) ||
+    physical.find((p) => p.isOnline) ||
+    physical.find((p) => p.isDefault) ||
+    physical[0];
+  return best ? best.name : '';
+}
+
 /**
  * 1. Discover local hardware printers on Windows / OS
  */
 function detectPrinters() {
   return new Promise((resolve) => {
     if (process.platform === 'win32') {
-      const psCommand = `powershell -NoProfile -Command "Get-CimInstance Win32_Printer | Select-Object Name,DriverName,Default,WorkOffline | ConvertTo-Json"`;
-      exec(psCommand, { windowsHide: true }, (err, stdout) => {
+      const psScript = [
+        'Add-Type -AssemblyName System.Drawing;',
+        '$res = @();',
+        'try {',
+        '  $cim = Get-CimInstance Win32_Printer -ErrorAction Stop | Select-Object Name,DriverName,Default,WorkOffline;',
+        '  foreach ($p in $cim) { $res += [pscustomobject]@{ Name=$p.Name; DriverName=$p.DriverName; Default=[bool]$p.Default; WorkOffline=[bool]$p.WorkOffline }; }',
+        '} catch {}',
+        'if ($res.Count -eq 0) {',
+        '  $pd = New-Object System.Drawing.Printing.PrintDocument;',
+        '  $defName = $pd.PrinterSettings.PrinterName;',
+        '  foreach ($n in [System.Drawing.Printing.PrinterSettings]::InstalledPrinters) {',
+        '    $res += [pscustomobject]@{ Name=$n; DriverName="Windows Driver"; Default=($n -eq $defName); WorkOffline=$false };',
+        '  }',
+        '}',
+        '$res | ConvertTo-Json -Compress'
+      ].join(' ');
+      const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+      exec(`powershell -NoProfile -EncodedCommand ${encoded}`, { windowsHide: true }, (err, stdout) => {
         if (err || !stdout.trim()) {
-          // Fallback mock printer for testing if no physical printer connected
           const fallback = [
             { name: 'Default Local Printer', driverName: 'Generic / Text Only', isDefault: true, isOnline: true }
           ];
           activePrinters = fallback;
-          defaultPrinterName = fallback[0].name;
+          defaultPrinterName = selectBestPhysicalPrinter(fallback, config.preferredPrinter);
           return resolve(fallback);
         }
 
@@ -70,8 +107,7 @@ function detectPrinters() {
             isOnline: !p.WorkOffline,
           }));
 
-          const def = activePrinters.find((p) => p.isDefault) || activePrinters[0];
-          defaultPrinterName = config.preferredPrinter || (def ? def.name : '');
+          defaultPrinterName = selectBestPhysicalPrinter(activePrinters, config.preferredPrinter);
           resolve(activePrinters);
         } catch (e) {
           resolve([]);
@@ -300,8 +336,15 @@ async function sendToPrinter(filePath, printerName, printConfig = {}) {
     : 'fit';
   const rawPageRange = (printConfig.pageRange || 'all').toString().replace(/\s+/g, '');
   const hasSpecificPages = rawPageRange && rawPageRange.toLowerCase() !== 'all' && /^([0-9,\-]+|odd|even)$/i.test(rawPageRange);
-  const totalPages = parseInt(printConfig.totalPages) || 1;
-  const cleanPrinter = (printerName || '').trim();
+  const totalPages = parseInt(printConfig.totalPages || printConfig.pageCount) || 1;
+  let cleanPrinter = (printerName || '').trim();
+  if (!cleanPrinter || isVirtualPrinter(cleanPrinter)) {
+    const fallbackPhys = selectBestPhysicalPrinter(activePrinters, config.preferredPrinter);
+    if (!fallbackPhys || isVirtualPrinter(fallbackPhys)) {
+      throw new Error(`No physical hardware printer detected (refusing virtual printer "${cleanPrinter || 'Windows Default'}")`);
+    }
+    cleanPrinter = fallbackPhys;
+  }
   const ext = path.extname(filePath).toLowerCase();
   const isImage = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tif', '.tiff', '.webp'].includes(ext);
   const manualDuplex = isDuplex && isManualDuplexPrinter(cleanPrinter);
@@ -556,8 +599,12 @@ async function start() {
   console.log(`\n🖨️ Detected Hardware Printers (${activePrinters.length}):`);
   activePrinters.forEach((p, idx) => {
     const isDef = p.name === defaultPrinterName ? ' (DEFAULT / ACTIVE)' : '';
-    console.log(`   ${idx + 1}. [${p.isOnline ? 'ONLINE' : 'OFFLINE'}] ${p.name}${isDef}`);
+    const isVirt = isVirtualPrinter(p.name) ? ' [VIRTUAL - SKIPPED]' : '';
+    console.log(`   ${idx + 1}. [${p.isOnline ? 'ONLINE' : 'OFFLINE'}] ${p.name}${isDef}${isVirt}`);
   });
+  if (!defaultPrinterName) {
+    console.warn('⚠️ WARNING: No physical printer selected! Connect your Canon/Epson/HP USB printer.');
+  }
 
   console.log(`\n🚀 Agent is running and listening for customer print jobs...`);
   console.log(`   (Keep this window open on your shop computer)\n`);
