@@ -1728,8 +1728,17 @@ export default function DocumentUploadAndPrintFlowPage() {
                     )}
                   </label>
                   {printSide === 'DOUBLE' && selectedPageNumbers.length === 1 && copies === 1 && (
-                    <div className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-300 px-2.5 py-1.5 rounded-xl">
-                      Note: Only 1 page selected. Upload a 2+ page document or set Copies to 2+ for front &amp; back printing.
+                    <div className="text-[11px] font-semibold text-amber-900 bg-amber-50 border-2 border-amber-400 px-3 py-2 rounded-xl space-y-2">
+                      <div>
+                        Only <strong>1 page × 1 copy</strong> is selected — there is no Page 2 for the back side. Upload a <strong>2+ page PDF</strong> or use <strong>2 Copies</strong> to print Front &amp; Back on 1 sheet.
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCopies(2)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-950 text-white text-[11px] font-black border border-slate-900 hover:bg-slate-800 transition"
+                      >
+                        Set Copies = 2 (Print Front &amp; Back)
+                      </button>
                     </div>
                   )}
 
