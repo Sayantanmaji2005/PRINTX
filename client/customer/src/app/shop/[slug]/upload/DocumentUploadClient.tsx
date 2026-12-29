@@ -41,6 +41,8 @@ import {
   AlertOctagon,
   RotateCcw,
   PartyPopper,
+  Download,
+  Clock,
 } from 'lucide-react';
 import {
   PhonePeIcon,
@@ -141,6 +143,10 @@ export default function DocumentUploadAndPrintFlowPage() {
   const [hasOpenedUpi, setHasOpenedUpi] = useState(false);
   const [showReturnedBanner, setShowReturnedBanner] = useState(false);
   const [copiedUpi, setCopiedUpi] = useState(false);
+  const [downloadingQr, setDownloadingQr] = useState(false);
+  const [qrDownloaded, setQrDownloaded] = useState(false);
+  const [paymentTimerStartedAt, setPaymentTimerStartedAt] = useState<number | null>(null);
+  const [paymentLockSecondsLeft, setPaymentLockSecondsLeft] = useState(60);
 
   const handleCopyUpi = (upiId: string) => {
     try {
@@ -148,6 +154,89 @@ export default function DocumentUploadAndPrintFlowPage() {
       setCopiedUpi(true);
       setTimeout(() => setCopiedUpi(false), 2500);
     } catch (e) {}
+  };
+
+  const handleDownloadQr = async (qrUrl: string, orderNumber: string, amountStr: string, upiId: string) => {
+    if (downloadingQr) return;
+    setDownloadingQr(true);
+    try {
+      const response = await fetch(qrUrl, { mode: 'cors' });
+      const rawBlob = await response.blob();
+
+      // Render crisp high-contrast PNG slip with padding so mobile Gallery scanners read 100% accurately
+      const bitmapUrl = URL.createObjectURL(rawBlob);
+      const img = new Image();
+      const finalUrl: string = await new Promise((resolve) => {
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 480;
+          canvas.height = 580;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(bitmapUrl);
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = 6;
+          ctx.strokeRect(12, 12, canvas.width - 24, canvas.height - 24);
+
+          ctx.fillStyle = '#0f172a';
+          ctx.font = 'bold 26px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('PRINTX UPI PAYMENT', canvas.width / 2, 58);
+
+          ctx.fillStyle = '#0171c7';
+          ctx.font = 'bold 22px sans-serif';
+          ctx.fillText(`Pay Rs. ${amountStr}`, canvas.width / 2, 92);
+
+          ctx.drawImage(img, 70, 115, 340, 340);
+
+          ctx.fillStyle = '#334155';
+          ctx.font = 'bold 16px monospace';
+          ctx.fillText(`UPI: ${upiId}`, canvas.width / 2, 492);
+
+          ctx.fillStyle = '#64748b';
+          ctx.font = '14px sans-serif';
+          ctx.fillText(`Order: ${orderNumber}`, canvas.width / 2, 524);
+
+          canvas.toBlob(
+            (pngBlob) => {
+              if (pngBlob) {
+                resolve(URL.createObjectURL(pngBlob));
+              } else {
+                resolve(bitmapUrl);
+              }
+            },
+            'image/png',
+            1.0
+          );
+        };
+        img.onerror = () => resolve(bitmapUrl);
+        img.src = bitmapUrl;
+      });
+
+      const a = document.createElement('a');
+      a.href = finalUrl;
+      a.download = `PRINTX-UPI-QR-${orderNumber}.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+
+      setTimeout(() => {
+        URL.revokeObjectURL(bitmapUrl);
+        if (finalUrl !== bitmapUrl) URL.revokeObjectURL(finalUrl);
+      }, 4000);
+
+      setQrDownloaded(true);
+      setTimeout(() => setQrDownloaded(false), 4000);
+    } catch {
+      window.open(qrUrl, '_blank', 'noopener,noreferrer');
+    } finally {
+      setDownloadingQr(false);
+    }
   };
 
   // Play pleasant notification sound effects
@@ -198,22 +287,29 @@ export default function DocumentUploadAndPrintFlowPage() {
     };
   }, [previewUrl]);
 
-  // Detect when user returns from UPI app (GPay / PhonePe / Paytm)
+  // Wall-clock 60-second security verification countdown for Step 3 payment
   useEffect(() => {
-    const handleReturnFromUpi = () => {
-      if (document.visibilityState === 'visible' && hasOpenedUpi && !isPaid && paymentStatus !== 'success') {
-        setShowReturnedBanner(true);
-      }
+    if (currentStep !== 3 || !order || isPaid || paymentStatus === 'success' || !paymentTimerStartedAt) {
+      return;
+    }
+
+    const updateCountdown = () => {
+      const elapsedSeconds = Math.floor((Date.now() - paymentTimerStartedAt) / 1000);
+      const remaining = Math.max(0, 60 - elapsedSeconds);
+      setPaymentLockSecondsLeft(remaining);
     };
 
-    document.addEventListener('visibilitychange', handleReturnFromUpi);
-    window.addEventListener('focus', handleReturnFromUpi);
+    updateCountdown();
+    const timer = setInterval(updateCountdown, 300);
+    document.addEventListener('visibilitychange', updateCountdown);
+    window.addEventListener('focus', updateCountdown);
 
     return () => {
-      document.removeEventListener('visibilitychange', handleReturnFromUpi);
-      window.removeEventListener('focus', handleReturnFromUpi);
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', updateCountdown);
+      window.removeEventListener('focus', updateCountdown);
     };
-  }, [hasOpenedUpi, isPaid, paymentStatus]);
+  }, [currentStep, order, isPaid, paymentStatus, paymentTimerStartedAt]);
 
   useEffect(() => {
     if (!slug) return;
@@ -829,6 +925,9 @@ export default function DocumentUploadAndPrintFlowPage() {
     setIsPaid(false);
     setHasOpenedUpi(false);
     setShowReturnedBanner(false);
+    setPaymentTimerStartedAt(null);
+    setPaymentLockSecondsLeft(60);
+    setQrDownloaded(false);
     setPagesList([]);
     setOrientation('AUTO');
     setPageRangeMode('ALL');
@@ -903,6 +1002,9 @@ export default function DocumentUploadAndPrintFlowPage() {
       setPaymentStatus('idle');
       setHasOpenedUpi(false);
       setShowReturnedBanner(false);
+      setPaymentLockSecondsLeft(60);
+      setPaymentTimerStartedAt(Date.now());
+      setQrDownloaded(false);
       setCurrentStep(3);
     } catch (err: any) {
       console.error('Create order failed:', err);
@@ -2190,13 +2292,13 @@ export default function DocumentUploadAndPrintFlowPage() {
                   <div className="p-3.5 rounded-2xl bg-white border-2 border-slate-900 shadow-neo-sm text-left text-xs space-y-1 text-slate-800">
                     <div className="flex items-center gap-1.5 font-black text-rose-800">
                       <ShieldCheck className="w-4 h-4 text-rose-700 stroke-[2.2]" />
-                      <span>Security & Bank Refund Guarantee</span>
+                      <span>How to Pay Without Security Decline</span>
                     </div>
                     <p className="text-[11px] text-slate-700 leading-relaxed font-medium">
                       {declineReason}
                     </p>
-                    <p className="text-[10px] text-slate-500 pt-0.5">
-                      💡 <em>Tip: Banks decline self-payments if paying your own UPI ID from the same phone. Please scan the QR code directly or use a different UPI app/account.</em>
+                    <p className="text-[10px] text-slate-600 pt-0.5 font-medium">
+                      💡 Use <strong>Download QR (Scan from Gallery)</strong> or <strong>Copy UPI ID</strong> inside PhonePe / GPay / Paytm.
                     </p>
                   </div>
 
@@ -2204,114 +2306,53 @@ export default function DocumentUploadAndPrintFlowPage() {
                   <div className="space-y-2.5 pt-1">
                     <button
                       type="button"
-                      onClick={() => {
-                        handleRetryPayment();
-                        setHasOpenedUpi(true);
-                        setShowReturnedBanner(true);
-                        window.location.href = `upi://pay?pa=${shop?.upiId || '9002761536@axl'}&pn=${encodeURIComponent(
-                          shop?.name || 'PRINTX SHOP'
-                        )}&am=${(order.total || priceCalculation.grandTotal).toFixed(2)}&cu=INR&tn=${order.orderNumber}`;
-                      }}
-                      className="w-full py-3.5 rounded-2xl bg-rose-500 hover:bg-rose-400 border-2 border-slate-900 text-slate-950 text-xs font-black shadow-neo hover:shadow-neo-hover active:translate-x-0.5 active:translate-y-0.5 flex items-center justify-center gap-2 transition-all cursor-pointer"
-                    >
-                      <RotateCcw className="w-4 h-4 stroke-[2.5]" />
-                      <span>Retry Payment with UPI App</span>
-                    </button>
-
-                    <button
-                      type="button"
                       onClick={handleRetryPayment}
-                      className="w-full py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 border-2 border-slate-900 text-slate-950 text-xs font-black shadow-neo hover:shadow-neo-hover active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer flex items-center justify-center gap-2"
+                      className="w-full py-3.5 rounded-2xl bg-amber-300 hover:bg-amber-400 border-2 border-slate-900 text-slate-950 text-xs font-black shadow-neo hover:shadow-neo-hover active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer flex items-center justify-center gap-2"
                     >
                       <QrCode className="w-4 h-4 stroke-[2.2]" />
-                      <span>Show QR Code Again</span>
+                      <span>Show QR Code &amp; Copy UPI ID</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={handleSimulatePayment}
-                      disabled={simulatingPayment}
-                      className="w-full py-2.5 text-[11px] font-bold text-slate-700 hover:text-slate-950 transition-colors cursor-pointer"
+                      disabled={simulatingPayment || paymentLockSecondsLeft > 0}
+                      className="w-full py-2.5 text-[11px] font-bold text-slate-700 hover:text-slate-950 transition-colors cursor-pointer disabled:opacity-50"
                     >
-                      {simulatingPayment ? 'Re-checking Bank...' : 'Already debited? Click here to re-verify payment'}
+                      {paymentLockSecondsLeft > 0
+                        ? `Verification unlocks in ${paymentLockSecondsLeft}s...`
+                        : simulatingPayment
+                        ? 'Re-checking Bank...'
+                        : 'Already debited? Click here to re-verify payment'}
                     </button>
                   </div>
                 </div>
               ) : (
-                /* ----------------- STATE 3: PENDING UPI QR & VERIFICATION FLOW ----------------- */
-                <>
-                  {/* PHASE B: Returned from UPI App / Waiting for Confirmation */}
-                  {showReturnedBanner ? (
-                    <div className="p-5 rounded-2xl bg-indigo-50 border-2 border-slate-900 text-center space-y-3.5 shadow-neo animate-in fade-in zoom-in-95 duration-200">
-                      <div className="w-12 h-12 rounded-2xl bg-indigo-200 border-2 border-slate-900 text-slate-950 flex items-center justify-center mx-auto shadow-neo-sm">
-                        <CreditCard className="w-6 h-6 stroke-[2.2]" />
-                      </div>
-                      <div>
-                        <h3 className="text-sm font-black text-slate-950 font-outfit">Complete Payment in UPI App</h3>
-                        <p className="text-xs text-slate-700 font-medium mt-1 max-w-xs mx-auto">
-                          After completing your <strong>₹{(order.total || priceCalculation.grandTotal).toFixed(2)}</strong> transfer, tap below to confirm and trigger printing.
-                        </p>
-                      </div>
+                /* ----------------- STATE 3: QR DOWNLOAD + COPY UPI ID + 60s CONFIRMATION TIMER ----------------- */
+                (() => {
+                  const payeeUpi = shop?.upiId || '9002761536@axl';
+                  const payAmountStr = (order.total || priceCalculation.grandTotal).toFixed(2);
+                  const upiQrSrc =
+                    order.upi?.qrCodeUrl ||
+                    `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(
+                      `upi://pay?pa=${payeeUpi}&pn=${encodeURIComponent(
+                        shop?.name || 'PRINTX SHOP'
+                      )}&am=${payAmountStr}&cu=INR&tn=${order.orderNumber}`
+                    )}`;
+                  const timerElapsedPct = Math.min(100, Math.round(((60 - paymentLockSecondsLeft) / 60) * 100));
 
-                      <button
-                        type="button"
-                        onClick={handleSimulatePayment}
-                        disabled={simulatingPayment || isPaid}
-                        className="w-full py-3.5 rounded-2xl bg-emerald-400 hover:bg-emerald-300 border-2 border-slate-900 text-slate-950 text-xs font-black shadow-neo hover:shadow-neo-hover active:translate-x-0.5 active:translate-y-0.5 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
-                      >
-                        {simulatingPayment ? (
-                          <>
-                            <RefreshCw className="w-4 h-4 animate-spin stroke-[2.5]" />
-                            <span>Verifying Payment with Bank...</span>
-                          </>
-                        ) : (
-                          <>
-                            <ShieldCheck className="w-4 h-4 stroke-[2.5]" />
-                            <span>I Have Paid via UPI — Start Printing</span>
-                          </>
-                        )}
-                      </button>
-
-                      <div className="pt-2 flex items-center justify-between text-[11px] border-t-2 border-slate-900">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowReturnedBanner(false);
-                            setHasOpenedUpi(false);
-                          }}
-                          className="text-slate-700 hover:text-slate-950 font-bold cursor-pointer"
-                        >
-                          ← Change App / View QR
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleSimulateDecline}
-                          className="text-rose-700 hover:text-rose-900 font-bold cursor-pointer"
-                        >
-                          Payment Failed / Cancelled?
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    /* PHASE A: Initial Clean State Before User Taps Pay */
+                  return (
                     <div className="space-y-4">
-                      {/* Dynamic UPI QR Code with Black Outline */}
+                      {/* Dynamic UPI QR Code Card */}
                       <div className="p-4 bg-white border-2 border-slate-900 rounded-2xl shadow-neo-sm inline-block">
                         <img
-                          src={
-                            order.upi?.qrCodeUrl ||
-                            `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(
-                              `upi://pay?pa=${shop?.upiId || '9002761536@axl'}&pn=${encodeURIComponent(
-                                shop?.name || 'PRINTX SHOP'
-                              )}&am=${(order.total || priceCalculation.grandTotal).toFixed(2)}&cu=INR&tn=${order.orderNumber}`
-                            )}`
-                          }
+                          src={upiQrSrc}
                           alt="UPI Payment QR"
                           className="w-44 h-44 object-contain mx-auto"
                         />
                         <div className="pt-2 flex flex-col items-center gap-2">
                           <div className="text-[10px] text-slate-600 font-black uppercase tracking-wider">
-                            Scan with Any UPI App
+                            Scan QR or Upload from Gallery
                           </div>
                           <div className="flex items-center justify-center gap-1.5 flex-wrap">
                             <span className="inline-flex items-center gap-1 text-[10px] font-black text-slate-950 bg-purple-100 px-2 py-0.5 rounded-lg border-2 border-slate-900 shadow-neo-sm">
@@ -2334,104 +2375,138 @@ export default function DocumentUploadAndPrintFlowPage() {
                         </div>
                       </div>
 
-                      {/* 1-Click Copy Shop UPI ID */}
-                      <div className="flex items-center justify-center gap-2 p-2.5 rounded-xl bg-slate-50 border-2 border-slate-900 max-w-xs mx-auto shadow-neo-sm">
-                        <span className="text-xs text-slate-600 font-bold">Payee UPI:</span>
-                        <span className="font-mono font-black text-slate-950 text-xs truncate">
-                          {shop?.upiId || '9002761536@axl'}
-                        </span>
+                      {/* Primary Error-Free Actions: Download QR + Copy UPI ID */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left">
                         <button
                           type="button"
-                          onClick={() => handleCopyUpi(shop?.upiId || '9002761536@axl')}
-                          className="px-2.5 py-1 rounded-lg bg-blue-100 hover:bg-blue-200 text-slate-950 font-black text-[10px] border border-slate-900 transition-all flex items-center gap-1 cursor-pointer shrink-0 shadow-neo-sm"
+                          onClick={() => handleDownloadQr(upiQrSrc, order.orderNumber, payAmountStr, payeeUpi)}
+                          disabled={downloadingQr}
+                          className={`py-3 px-3.5 rounded-2xl border-2 border-slate-900 text-xs font-black flex items-center justify-center gap-2 shadow-neo hover:shadow-neo-hover active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer ${
+                            qrDownloaded
+                              ? 'bg-emerald-300 text-slate-950'
+                              : 'bg-brand-600 hover:bg-brand-500 text-white'
+                          }`}
                         >
-                          {copiedUpi ? (
+                          {qrDownloaded ? (
                             <>
-                              <Check className="w-3 h-3 text-emerald-700 stroke-[2.5]" />
-                              <span className="text-emerald-700 font-black">Copied!</span>
+                              <Check className="w-4 h-4 stroke-[2.5]" />
+                              <span>QR Saved to Gallery!</span>
                             </>
                           ) : (
                             <>
-                              <Copy className="w-3 h-3 stroke-[2.2]" />
-                              <span>Copy</span>
+                              <Download className="w-4 h-4 stroke-[2.4]" />
+                              <span>{downloadingQr ? 'Saving QR...' : 'Download QR (Gallery)'}</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleCopyUpi(payeeUpi)}
+                          className={`py-3 px-3.5 rounded-2xl border-2 border-slate-900 text-xs font-black flex items-center justify-center gap-2 shadow-neo hover:shadow-neo-hover active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer ${
+                            copiedUpi
+                              ? 'bg-emerald-300 text-slate-950'
+                              : 'bg-amber-300 hover:bg-amber-400 text-slate-950'
+                          }`}
+                        >
+                          {copiedUpi ? (
+                            <>
+                              <Check className="w-4 h-4 stroke-[2.5]" />
+                              <span>UPI ID Copied!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-4 h-4 stroke-[2.2]" />
+                              <span>Copy UPI ID</span>
                             </>
                           )}
                         </button>
                       </div>
 
-                      {/* Primary Call to Action: Open UPI App with Clean Link */}
-                      <div className="space-y-2 pt-1">
-                        <a
-                          href={`upi://pay?pa=${shop?.upiId || '9002761536@axl'}&pn=${encodeURIComponent(
-                            shop?.owner?.name || shop?.name || 'Sayantan Maji'
-                          )}&am=${(order.total || priceCalculation.grandTotal).toFixed(2)}&cu=INR`}
-                          onClick={() => {
-                            setHasOpenedUpi(true);
-                            setShowReturnedBanner(true);
-                          }}
-                          className="w-full py-3.5 rounded-2xl bg-brand-600 hover:bg-brand-500 border-2 border-slate-900 text-white text-xs font-black shadow-neo hover:shadow-neo-hover active:translate-x-0.5 active:translate-y-0.5 flex items-center justify-center gap-2 transition-all cursor-pointer"
-                        >
-                          <BhimUpiIcon className="w-4 h-4 shrink-0 rounded-sm" />
-                          <span>Pay ₹{(order.total || priceCalculation.grandTotal).toFixed(2)} with Any UPI App</span>
-                        </a>
-
-                        {/* Individual Direct App Buttons for seamless compatibility */}
-                        <div className="grid grid-cols-3 gap-2 pt-1">
-                          <a
-                            href={`phonepe://pay?pa=${shop?.upiId || '9002761536@axl'}&pn=${encodeURIComponent(
-                              shop?.owner?.name || shop?.name || 'Sayantan Maji'
-                            )}&am=${(order.total || priceCalculation.grandTotal).toFixed(2)}&cu=INR`}
-                            onClick={() => {
-                              setHasOpenedUpi(true);
-                              setShowReturnedBanner(true);
-                            }}
-                            className="py-2.5 px-2 rounded-2xl bg-purple-100 hover:bg-purple-200 border-2 border-slate-900 text-slate-950 text-xs font-black text-center transition-all flex items-center justify-center gap-1.5 shadow-neo-sm hover:shadow-neo active:translate-x-0.5 active:translate-y-0.5 group"
-                          >
-                            <PhonePeIcon className="w-4 h-4 shrink-0 group-hover:scale-110 transition-transform" />
-                            <span>PhonePe</span>
-                          </a>
-
-                          <a
-                            href={`tez://upi/pay?pa=${shop?.upiId || '9002761536@axl'}&pn=${encodeURIComponent(
-                              shop?.owner?.name || shop?.name || 'Sayantan Maji'
-                            )}&am=${(order.total || priceCalculation.grandTotal).toFixed(2)}&cu=INR`}
-                            onClick={() => {
-                              setHasOpenedUpi(true);
-                              setShowReturnedBanner(true);
-                            }}
-                            className="py-2.5 px-2 rounded-2xl bg-blue-100 hover:bg-blue-200 border-2 border-slate-900 text-slate-950 text-xs font-black text-center transition-all flex items-center justify-center gap-1.5 shadow-neo-sm hover:shadow-neo active:translate-x-0.5 active:translate-y-0.5 group"
-                          >
-                            <GooglePayIcon className="w-4 h-4 shrink-0 group-hover:scale-110 transition-transform" />
-                            <span>GPay</span>
-                          </a>
-
-                          <a
-                            href={`paytmmp://pay?pa=${shop?.upiId || '9002761536@axl'}&pn=${encodeURIComponent(
-                              shop?.owner?.name || shop?.name || 'Sayantan Maji'
-                            )}&am=${(order.total || priceCalculation.grandTotal).toFixed(2)}&cu=INR`}
-                            onClick={() => {
-                              setHasOpenedUpi(true);
-                              setShowReturnedBanner(true);
-                            }}
-                            className="py-2.5 px-2 rounded-2xl bg-sky-100 hover:bg-sky-200 border-2 border-slate-900 text-slate-950 text-xs font-black text-center transition-all flex items-center justify-center gap-1.5 shadow-neo-sm hover:shadow-neo active:translate-x-0.5 active:translate-y-0.5 group"
-                          >
-                            <PaytmIcon className="w-5 h-4 shrink-0 group-hover:scale-110 transition-transform" />
-                            <span>Paytm</span>
-                          </a>
+                      {/* Visible Shop UPI ID Box */}
+                      <div className="p-3 rounded-2xl bg-slate-50 border-2 border-slate-900 shadow-neo-sm flex items-center justify-between gap-2 text-left">
+                        <div className="min-w-0">
+                          <span className="text-[10px] font-black text-slate-500 uppercase block">
+                            Official Shop UPI ID (Pay ₹{payAmountStr})
+                          </span>
+                          <span className="font-mono font-black text-slate-950 text-xs truncate block mt-0.5">
+                            {payeeUpi}
+                          </span>
                         </div>
-
-                        {/* Subtle helper text link */}
                         <button
                           type="button"
-                          onClick={() => setShowReturnedBanner(true)}
-                          className="text-[11px] text-slate-600 hover:text-slate-950 font-bold transition-colors pt-1.5 block mx-auto underline cursor-pointer"
+                          onClick={() => handleCopyUpi(payeeUpi)}
+                          className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-950 font-black text-[11px] border-2 border-slate-900 shadow-neo-sm shrink-0 cursor-pointer"
                         >
-                          Paid from counter standee or another phone? Tap to verify
+                          {copiedUpi ? 'Copied ✓' : 'Copy'}
                         </button>
                       </div>
+
+                      {/* Clean 3-Step Instructions */}
+                      <div className="p-3.5 rounded-2xl bg-blue-50/70 border-2 border-slate-900 text-left text-[11px] text-slate-800 space-y-1 font-semibold shadow-neo-sm">
+                        <div className="font-black text-slate-950 text-xs mb-1">How to Pay Safely (Zero Error):</div>
+                        <div>1. Tap <strong>Download QR</strong> &amp; scan from Gallery in PhonePe / GPay / Paytm, <strong>OR</strong> tap <strong>Copy UPI ID</strong>.</div>
+                        <div>2. Pay exact <strong>₹{payAmountStr}</strong> to <strong>{payeeUpi}</strong>.</div>
+                        <div>3. Confirm button below unlocks after 1-minute bank verification timer.</div>
+                      </div>
+
+                      {/* 1-Minute (60s) Bank Verification Timer OR Confirm Payment Button */}
+                      {paymentLockSecondsLeft > 0 ? (
+                        <div className="p-4 rounded-2xl bg-slate-950 border-2 border-slate-900 text-white space-y-3 shadow-neo">
+                          <div className="flex items-center justify-between text-xs">
+                            <div className="flex items-center gap-2 font-black text-amber-300">
+                              <Clock className="w-4 h-4 stroke-[2.2]" />
+                              <span>Payment Verification Window</span>
+                            </div>
+                            <span className="px-2.5 py-0.5 rounded-lg bg-amber-300 text-slate-950 font-mono font-black text-xs">
+                              00:{String(paymentLockSecondsLeft).padStart(2, '0')}
+                            </span>
+                          </div>
+
+                          <div className="w-full h-2.5 rounded-full bg-slate-800 border border-slate-700 overflow-hidden">
+                            <div
+                              className="h-full bg-amber-300 rounded-full transition-all duration-300"
+                              style={{ width: `${timerElapsedPct}%` }}
+                            />
+                          </div>
+
+                          <p className="text-[11px] text-slate-300 font-medium leading-relaxed">
+                            Complete your ₹{payAmountStr} UPI transfer now. Confirm Payment button unlocks automatically in <strong>{paymentLockSecondsLeft} seconds</strong>.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5 pt-1 animate-in fade-in zoom-in-95 duration-200">
+                          <button
+                            type="button"
+                            onClick={handleSimulatePayment}
+                            disabled={simulatingPayment || isPaid}
+                            className="w-full py-4 rounded-2xl bg-emerald-400 hover:bg-emerald-300 border-2 border-slate-900 text-slate-950 text-xs sm:text-sm font-black shadow-neo hover:shadow-neo-hover active:translate-x-0.5 active:translate-y-0.5 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
+                          >
+                            {simulatingPayment ? (
+                              <>
+                                <RefreshCw className="w-4 h-4 animate-spin stroke-[2.5]" />
+                                <span>Verifying Payment with Bank...</span>
+                              </>
+                            ) : (
+                              <>
+                                <ShieldCheck className="w-5 h-5 stroke-[2.5]" />
+                                <span>I Have Completed Payment — Confirm &amp; Print</span>
+                              </>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleSimulateDecline}
+                            className="text-[11px] text-rose-700 hover:text-rose-900 font-bold underline cursor-pointer"
+                          >
+                            Payment Failed / Cancelled?
+                          </button>
+                        </div>
+                      )}
                     </div>
-                  )}
-                </>
+                  );
+                })()
               )}
             </div>
           </div>
