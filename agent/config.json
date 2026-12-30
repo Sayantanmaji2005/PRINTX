@@ -2,7 +2,7 @@
   "serverUrl": "https://printx-cib8.onrender.com",
   "shopSlug": "printx-shop",
   "agentName": "PRINTX SHOP Counter PC",
-  "pollIntervalMs": 3000,
+  "pollIntervalMs": 1200,
   "heartbeatIntervalMs": 10000,
   "autoPrint": true,
   "preferredPrinter": ""

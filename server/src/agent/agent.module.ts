@@ -1,12 +1,14 @@
 import { Module } from '@nestjs/common';
 import { AgentController } from './agent.controller';
 import { AgentService } from './agent.service';
+import { PrintImpositionService } from './print-imposition.service';
 import { DatabaseModule } from '../database/database.module';
+import { StorageModule } from '../storage/storage.module';
 
 @Module({
-  imports: [DatabaseModule],
+  imports: [DatabaseModule, StorageModule],
   controllers: [AgentController],
-  providers: [AgentService],
-  exports: [AgentService],
+  providers: [AgentService, PrintImpositionService],
+  exports: [AgentService, PrintImpositionService],
 })
 export class AgentModule {}

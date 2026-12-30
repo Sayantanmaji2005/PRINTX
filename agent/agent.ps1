@@ -6,7 +6,7 @@ $Host.UI.RawUI.WindowTitle = "PrintX Shop Printer Agent"
 
 Clear-Host
 Write-Host "================================================================" -ForegroundColor Cyan
-Write-Host "          PRINTX PRINTER STATION v2.0 (NATIVE)                  " -ForegroundColor Cyan
+Write-Host "          PRINTX PRINTER STATION v2.1 (NATIVE)                  " -ForegroundColor Cyan
 Write-Host "          Automated Hardware Spooler - Virtual Blocked          " -ForegroundColor Cyan
 Write-Host "================================================================" -ForegroundColor Cyan
 Write-Host ""
@@ -15,6 +15,15 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $configPath = Join-Path $scriptDir "config.json"
 $tempDir = Join-Path $scriptDir "temp_jobs"
 $sumatraExe = Join-Path $scriptDir "SumatraPDF.exe"
+if (-not (Test-Path $sumatraExe)) {
+    foreach ($cand in @(
+        (Join-Path $env:ProgramFiles "SumatraPDF\SumatraPDF.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "SumatraPDF\SumatraPDF.exe"),
+        (Join-Path $env:LOCALAPPDATA "SumatraPDF\SumatraPDF.exe")
+    )) {
+        if ($cand -and (Test-Path $cand)) { $sumatraExe = $cand; break }
+    }
+}
 
 if (-not (Test-Path $tempDir)) {
     New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
@@ -24,7 +33,7 @@ if (-not (Test-Path $tempDir)) {
 $serverUrl = "https://printx-cib8.onrender.com"
 $shopSlug = "printx-shop"
 $agentName = "Shop Counter PC"
-$pollIntervalSec = 3
+$pollIntervalSec = 1
 $heartbeatIntervalSec = 10
 $autoPrint = $true
 $preferredPrinter = ""

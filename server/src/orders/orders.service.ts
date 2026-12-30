@@ -51,16 +51,24 @@ export class CalculatePriceDto {
   @IsNumber()
   @IsOptional()
   clientTotal?: number;
+
+  @IsString()
+  @IsOptional()
+  notes?: string;
+
+  @IsNumber()
+  @IsOptional()
+  pagesPerSheet?: number;
+
+  @IsString()
+  @IsOptional()
+  handlingMode?: string;
 }
 
 export class CreateOrderDto extends CalculatePriceDto {
   @IsString()
   @IsNotEmpty()
   customerSessionId: string;
-
-  @IsString()
-  @IsOptional()
-  notes?: string;
 
   @IsString()
   @IsOptional()
@@ -126,11 +134,29 @@ export class OrdersService {
     const pagesToPrint = this.parsePageCount(dto.pageRange, document.pageCount);
     const copies = Math.max(1, Math.min(dto.copies || 1, 100));
 
-    // Calculate sheets needed (Duplex prints 2 pages per physical sheet)
+    // Support N-Up (2, 4, 6, 9, 16), Booklet, and Poster in sheet calculations
+    const notesStr = (dto.notes || '').toString();
+    const nupMatch = notesStr.match(/NUp:(1|2|4|6|9|16)/i);
+    const modeMatch = notesStr.match(/HMode:(SIZE|POSTER|MULTIPLE|BOOKLET)/i);
+    const posterMatch = notesStr.match(/PosterTiles:(2|4)/i);
+    const hMode = (dto.handlingMode || modeMatch?.[1] || 'SIZE').toUpperCase();
+    const nUp = Math.max(1, dto.pagesPerSheet || (nupMatch ? parseInt(nupMatch[1], 10) : 1));
+    const posterTiles = posterMatch?.[1] === '2' ? 2 : 4;
+
+    let effectivePages = pagesToPrint;
+    if (hMode === 'MULTIPLE' && nUp > 1) {
+      effectivePages = Math.max(1, Math.ceil(pagesToPrint / nUp));
+    } else if (hMode === 'BOOKLET') {
+      effectivePages = Math.ceil(Math.max(1, pagesToPrint) / 4) * 2;
+    } else if (hMode === 'POSTER') {
+      effectivePages = pagesToPrint * posterTiles;
+    }
+
+    // Calculate sheets needed (Duplex prints 2 sheet-sides per physical sheet)
     const sheetsPerCopy =
       dto.printSide === PrintSide.DOUBLE
-        ? Math.ceil(pagesToPrint / 2)
-        : pagesToPrint;
+        ? Math.ceil(effectivePages / 2)
+        : effectivePages;
     const totalSheets = sheetsPerCopy * copies;
 
     // Find shop pricing rule
@@ -209,6 +235,10 @@ export class OrdersService {
         ? dto.orientation
         : document.detectedOrientation || PageOrientation.PORTRAIT;
 
+    const safePaperSize: PaperSize = Object.values(PaperSize).includes(dto.paperSize)
+      ? dto.paperSize
+      : PaperSize.A4;
+
     return this.prisma.$transaction(async (tx) => {
       const order = await tx.order.create({
         data: {
@@ -230,7 +260,7 @@ export class OrdersService {
       await tx.printConfiguration.create({
         data: {
           orderId: order.id,
-          paperSize: dto.paperSize,
+          paperSize: safePaperSize,
           colorMode: dto.colorMode,
           printSide: dto.printSide,
           copies: priceCalc.copies,
@@ -250,7 +280,7 @@ export class OrdersService {
       return {
         ...order,
         configuration: {
-          paperSize: dto.paperSize,
+          paperSize: safePaperSize,
           colorMode: dto.colorMode,
           printSide: dto.printSide,
           copies: priceCalc.copies,

@@ -8,7 +8,7 @@ export async function downloadAgentZip(shop: { name: string; slug: string }) {
       serverUrl: 'https://printx-cib8.onrender.com',
       shopSlug: shop.slug,
       agentName: `${shop.name} Counter PC`,
-      pollIntervalMs: 3000,
+      pollIntervalMs: 1200,
       heartbeatIntervalMs: 10000,
       autoPrint: true,
       preferredPrinter: '',
@@ -54,7 +54,6 @@ timeout /t 3 /nobreak >nul
 cls
 goto loop
 `;
-
   const agentPs1 = `# =====================================================================
 #             PRINTX SHOP NATIVE DESKTOP PRINTER AGENT
 # =====================================================================
@@ -63,7 +62,7 @@ $Host.UI.RawUI.WindowTitle = "PrintX Shop Printer Agent"
 
 Clear-Host
 Write-Host "================================================================" -ForegroundColor Cyan
-Write-Host "          PRINTX PRINTER STATION v2.0 (NATIVE)                  " -ForegroundColor Cyan
+Write-Host "          PRINTX PRINTER STATION v2.1 (NATIVE)                  " -ForegroundColor Cyan
 Write-Host "          Automated Hardware Spooler - Virtual Blocked          " -ForegroundColor Cyan
 Write-Host "================================================================" -ForegroundColor Cyan
 Write-Host ""
@@ -72,6 +71,15 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $configPath = Join-Path $scriptDir "config.json"
 $tempDir = Join-Path $scriptDir "temp_jobs"
 $sumatraExe = Join-Path $scriptDir "SumatraPDF.exe"
+if (-not (Test-Path $sumatraExe)) {
+    foreach ($cand in @(
+        (Join-Path $env:ProgramFiles "SumatraPDF\\SumatraPDF.exe"),
+        (Join-Path \${env:ProgramFiles(x86)} "SumatraPDF\\SumatraPDF.exe"),
+        (Join-Path $env:LOCALAPPDATA "SumatraPDF\\SumatraPDF.exe")
+    )) {
+        if ($cand -and (Test-Path $cand)) { $sumatraExe = $cand; break }
+    }
+}
 
 if (-not (Test-Path $tempDir)) {
     New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
@@ -81,7 +89,7 @@ if (-not (Test-Path $tempDir)) {
 $serverUrl = "https://printx-cib8.onrender.com"
 $shopSlug = "${shop.slug}"
 $agentName = "${shop.name} Counter PC"
-$pollIntervalSec = 3
+$pollIntervalSec = 1
 $heartbeatIntervalSec = 10
 $autoPrint = $true
 $preferredPrinter = ""
@@ -599,7 +607,6 @@ while ($true) {
     Start-Sleep -Seconds $pollIntervalSec
 }
 `;
-
   const agentJs = `/**
  * PrintX Printer Station v2.0
  * Desktop Hardware Spooler + Local Control Panel App
@@ -613,14 +620,17 @@ const { exec, spawn } = require('child_process');
 const os = require('os');
 const readline = require('readline');
 
-const AGENT_VERSION = '2.0.0';
+const AGENT_VERSION = '2.1.0';
 const configPath = path.join(__dirname, 'config.json');
+
+const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 6, keepAliveMsecs: 30000 });
+const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 6, keepAliveMsecs: 30000 });
 
 let config = {
   serverUrl: process.env.SERVER_URL || 'https://printx-cib8.onrender.com',
   shopSlug: '${shop.slug}',
   agentName: '${shop.name} Counter PC',
-  pollIntervalMs: 3000,
+  pollIntervalMs: 1200,
   heartbeatIntervalMs: 10000,
   autoPrint: true,
   preferredPrinter: '',
@@ -667,8 +677,46 @@ const jobHistory = [];
 const activityLogs = [];
 let serverConnected = false;
 let lastHeartbeatAt = null;
+let lastPollLatencyMs = 0;
+let isPollingJobs = false;
 let uiPort = 4321;
 let pendingFlipState = null;
+const sseClients = new Set();
+
+function getSnapshot() {
+  const manualDuplexMode = config.manualDuplex !== undefined ? Boolean(config.manualDuplex) : isManualDuplexPrinter(defaultPrinterName);
+  return {
+    version: AGENT_VERSION,
+    shopSlug: config.shopSlug,
+    agentName: config.agentName,
+    serverUrl: config.serverUrl,
+    autoPrint: Boolean(config.autoPrint),
+    pollIntervalMs: config.pollIntervalMs,
+    lastPollLatencyMs,
+    printers: activePrinters,
+    activePrinter: defaultPrinterName,
+    manualDuplexMode,
+    serverConnected,
+    lastHeartbeatAt,
+    pendingFlip: pendingFlipState
+      ? { orderNumber: pendingFlipState.orderNumber, message: pendingFlipState.message, startedAt: pendingFlipState.startedAt }
+      : null,
+    jobs: jobHistory.map((j) => ({ ...j, canReprint: Boolean(j.localFilePath && fs.existsSync(j.localFilePath)) })),
+    logs: activityLogs,
+  };
+}
+
+function broadcastState() {
+  if (sseClients.size === 0) return;
+  const payload = \`data: \${JSON.stringify(getSnapshot())}\\n\\n\`;
+  for (const res of sseClients) {
+    try {
+      res.write(payload);
+    } catch (e) {
+      sseClients.delete(res);
+    }
+  }
+}
 
 function addLog(level, message) {
   const time = new Date().toLocaleTimeString();
@@ -679,6 +727,7 @@ function addLog(level, message) {
   if (level === 'error') console.error(\`[\${time}] ERROR: \${message}\`);
   else if (level === 'warn') console.warn(\`[\${time}] WARN: \${message}\`);
   else console.log(\`[\${time}] \${message}\`);
+  broadcastState();
 }
 
 function upsertJobRecord(record) {
@@ -689,6 +738,7 @@ function upsertJobRecord(record) {
     jobHistory.unshift({ ...record, updatedAt: new Date().toISOString() });
     if (jobHistory.length > 30) jobHistory.pop();
   }
+  broadcastState();
 }
 
 function isVirtualPrinter(name) {
@@ -785,6 +835,7 @@ function getLocalIpAddress() {
 
 function apiRequest(endpoint, method = 'GET', data = null) {
   return new Promise((resolve, reject) => {
+    const t0 = Date.now();
     const url = new URL(endpoint, config.serverUrl);
     const isHttps = url.protocol === 'https:';
     const client = isHttps ? https : http;
@@ -793,6 +844,7 @@ function apiRequest(endpoint, method = 'GET', data = null) {
       port: url.port || (isHttps ? 443 : 80),
       path: url.pathname + url.search,
       method,
+      agent: isHttps ? httpsAgent : httpAgent,
       headers: { 'Content-Type': 'application/json' },
       timeout: 12000,
     };
@@ -800,6 +852,10 @@ function apiRequest(endpoint, method = 'GET', data = null) {
       let body = '';
       res.on('data', (chunk) => (body += chunk));
       res.on('end', () => {
+        if (endpoint.includes('/agent/jobs?') || endpoint.includes('/agent/heartbeat')) {
+          lastPollLatencyMs = Date.now() - t0;
+          serverConnected = true;
+        }
         try {
           const parsed = JSON.parse(body);
           resolve(parsed.data !== undefined ? parsed.data : parsed);
@@ -839,21 +895,40 @@ async function sendHeartbeat() {
 function downloadFile(fileUrl, destinationPath) {
   return new Promise((resolve, reject) => {
     const url = new URL(fileUrl, config.serverUrl);
-    const client = url.protocol === 'https:' ? https : http;
-    const file = fs.createWriteStream(destinationPath);
-    client
-      .get(url.toString(), (res) => {
-        if (res.statusCode !== 200) {
-          return reject(new Error(\`Failed to download file, HTTP \${res.statusCode}\`));
-        }
-        res.pipe(file);
-        file.on('finish', () => file.close(resolve));
-      })
-      .on('error', (err) => {
+    const isHttps = url.protocol === 'https:';
+    const client = isHttps ? https : http;
+    const req = client.get(url.toString(), { agent: isHttps ? httpsAgent : httpAgent, timeout: 30000 }, (res) => {
+      if (res.statusCode !== 200) {
+        return reject(new Error(\`Failed to download file, HTTP \${res.statusCode}\`));
+      }
+      const file = fs.createWriteStream(destinationPath);
+      res.pipe(file);
+      file.on('finish', () => file.close(() => resolve(destinationPath)));
+      file.on('error', (err) => {
         fs.unlink(destinationPath, () => {});
         reject(err);
       });
+    });
+    req.on('error', (err) => {
+      fs.unlink(destinationPath, () => {});
+      reject(err);
+    });
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('Download timed out'));
+    });
   });
+}
+
+function cleanupOldTempFiles() {
+  try {
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    for (const f of fs.readdirSync(TEMP_DIR)) {
+      const full = path.join(TEMP_DIR, f);
+      const stat = fs.statSync(full);
+      if (stat.isFile() && stat.mtimeMs < cutoff) fs.unlinkSync(full);
+    }
+  } catch (e) {}
 }
 
 function resolveSumatraPath() {
@@ -1207,13 +1282,20 @@ $doc.Dispose();
 }
 
 async function pollPrintJobs() {
+  if (isPollingJobs) return false;
+  isPollingJobs = true;
+  let processedAny = false;
   try {
     const jobs = await apiRequest(\`/api/agent/jobs?shopSlug=\${encodeURIComponent(config.shopSlug)}\`, 'GET');
-    if (!Array.isArray(jobs) || jobs.length === 0) return;
+    if (!Array.isArray(jobs) || jobs.length === 0) return false;
 
     for (const job of jobs) {
       if (processingJobs.has(job.orderNumber)) continue;
       processingJobs.add(job.orderNumber);
+      processedAny = true;
+
+      const nupTag = job.config?.pagesPerSheet > 1 ? \` \${job.config.pagesPerSheet}-Up\` : '';
+      const modeTag = job.config?.handlingMode && job.config.handlingMode !== 'SIZE' && job.config.handlingMode !== 'MULTIPLE' ? \` \${job.config.handlingMode}\` : '';
 
       upsertJobRecord({
         orderNumber: job.orderNumber,
@@ -1222,12 +1304,14 @@ async function pollPrintJobs() {
         colorMode: job.config?.colorMode || 'BW',
         printSide: job.config?.printSide || 'SINGLE',
         orientation: job.config?.orientation || 'AUTO',
+        layoutBadge: \`\${nupTag}\${modeTag}\`.trim() || '1-Up',
+        totalPages: job.config?.totalPages || 1,
         printerName: defaultPrinterName || 'Detecting...',
         status: 'PRINTING',
         error: '',
       });
 
-      addLog('info', \`Order \${job.orderNumber}: "\${job.documentName}" (\${job.config?.copies || 1}x \${job.config?.colorMode} \${job.config?.printSide})\`);
+      addLog('info', \`Order \${job.orderNumber}: "\${job.documentName}" (\${job.config?.copies || 1}x \${job.config?.colorMode} \${job.config?.printSide}\${nupTag}\${modeTag})\`);
 
       try {
         const targetPrinter = resolveHardwarePrinter(defaultPrinterName);
@@ -1237,7 +1321,9 @@ async function pollPrintJobs() {
           printerName: targetPrinter,
         });
 
-        const localFilePath = path.join(TEMP_DIR, \`\${job.orderNumber}_\${job.fileKey}\`);
+        const rawKey = (job.fileKey || 'doc.pdf').replace(/[^a-zA-Z0-9._-]/g, '_');
+        const extSafeKey = job.config?.isPreparedPdf && !rawKey.toLowerCase().endsWith('.pdf') ? \`\${rawKey}.pdf\` : rawKey;
+        const localFilePath = path.join(TEMP_DIR, \`\${job.orderNumber}_\${extSafeKey}\`);
         await downloadFile(job.downloadUrl, localFilePath);
 
         if (config.autoPrint) {
@@ -1276,8 +1362,18 @@ async function pollPrintJobs() {
       }
     }
   } catch (err) {
-    // Retry next poll interval
+    serverConnected = false;
+  } finally {
+    isPollingJobs = false;
   }
+  return processedAny;
+}
+
+function scheduleNextPoll(delayMs) {
+  setTimeout(async () => {
+    const hadJobs = await pollPrintJobs();
+    scheduleNextPoll(hadJobs ? 250 : Math.max(800, parseInt(config.pollIntervalMs, 10) || 1200));
+  }, delayMs);
 }
 
 function buildStationHtml() {
@@ -1333,11 +1429,14 @@ function buildStationHtml() {
     <div class="brand">
       <div class="logo">PX</div>
       <div>
-        <div class="title">PRINTX PRINTER STATION v2.0</div>
+        <div class="title">PRINTX PRINTER STATION v2.1</div>
         <div class="sub" id="shopMeta">Connecting...</div>
       </div>
     </div>
-    <div class="pill" id="connPill"><span class="dot"></span><span id="connText">Connecting</span></div>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <span class="badge" id="latencyBadge">-- ms</span>
+      <div class="pill" id="connPill"><span class="dot"></span><span id="connText">Connecting</span></div>
+    </div>
   </div>
 
   <div class="flipBanner" id="flipBanner">
@@ -1394,52 +1493,64 @@ async function api(path, method='GET', body=null) {
   return r.json();
 }
 function esc(s){ return String(s||'').replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function applyState(s) {
+  if (!s) return;
+  const wasFlipping = !!(lastState && lastState.pendingFlip);
+  lastState = s;
+  document.getElementById('shopMeta').textContent = s.agentName + ' (' + s.shopSlug + ') • Live SSE Bridge';
+  document.getElementById('latencyBadge').textContent = (s.lastPollLatencyMs ? s.lastPollLatencyMs + ' ms' : 'Ready');
+  const pill = document.getElementById('connPill');
+  pill.className = 'pill' + (s.serverConnected ? '' : ' off');
+  document.getElementById('connText').textContent = s.serverConnected ? 'Cloud Connected' : 'Reconnecting...';
+
+  const sel = document.getElementById('printerSelect');
+  const prevVal = sel.value;
+  sel.innerHTML = '';
+  (s.printers || []).forEach(p => {
+    const opt = document.createElement('option');
+    opt.value = p.name;
+    opt.disabled = !!p.isVirtual;
+    opt.textContent = p.name + (p.isVirtual ? ' [VIRTUAL - BLOCKED]' : (p.isOnline ? ' [READY]' : ' [OFFLINE]'));
+    if (p.name === s.activePrinter) opt.selected = true;
+    sel.appendChild(opt);
+  });
+  if (!s.activePrinter && s.printers?.length && prevVal) sel.value = prevVal;
+
+  document.getElementById('activeBadge').textContent = 'Active: ' + (s.activePrinter || 'NONE FOUND');
+  document.getElementById('duplexBadge').textContent = s.manualDuplexMode ? 'Both-Side: 2-Pass Manual Flip' : 'Both-Side: Auto Hardware';
+  document.getElementById('autoToggleBtn').textContent = 'Auto-Print: ' + (s.autoPrint ? 'ON' : 'PAUSED');
+
+  const fb = document.getElementById('flipBanner');
+  if (s.pendingFlip) {
+    fb.classList.add('show');
+    document.getElementById('flipMsg').textContent = 'Order ' + s.pendingFlip.orderNumber + ': ' + s.pendingFlip.message;
+    if (!wasFlipping) {
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) { const ac = new AC(), o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 880; g.gain.value = 0.15; o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + 0.25); }
+      } catch(e){}
+    }
+  } else {
+    fb.classList.remove('show');
+  }
+
+  const jb = document.getElementById('jobsBody');
+  if (!s.jobs || s.jobs.length === 0) {
+    jb.innerHTML = '<tr><td colspan="6" style="color:#64748b;">Waiting for incoming paid print jobs...</td></tr>';
+  } else {
+    jb.innerHTML = s.jobs.map(j => {
+      const cls = j.status === 'PRINTED' ? 'ok' : j.status === 'FAILED' ? 'bad' : 'warn';
+      const layoutTag = j.layoutBadge ? ' <span class="badge">' + esc(j.layoutBadge) + '</span>' : '';
+      const btn = j.canReprint ? '<button class="btn" style="padding:4px 8px;font-size:11px;" onclick="reprint(\\\\''+esc(j.orderNumber)+'\\\\')">Reprint</button>' : '-';
+      return '<tr><td><strong>'+esc(j.orderNumber)+'</strong></td><td>'+esc(j.documentName)+'</td><td>'+esc(j.copies)+'x '+esc(j.colorMode)+' '+esc(j.printSide)+layoutTag+'</td><td>'+esc(j.printerName)+'</td><td><span class="badge '+cls+'">'+esc(j.status)+'</span>'+(j.error?' <small style="color:#dc2626">'+esc(j.error)+'</small>':'')+'</td><td>'+btn+'</td></tr>';
+    }).join('');
+  }
+
+  document.getElementById('logsBox').innerHTML = (s.logs || []).map(l => '<div class="log-'+esc(l.level)+'">['+esc(l.time)+'] '+esc(l.message)+'</div>').join('');
+}
 async function loadState() {
   try {
-    const s = await api('/api/state');
-    lastState = s;
-    document.getElementById('shopMeta').textContent = s.agentName + ' (' + s.shopSlug + ') • ' + s.serverUrl;
-    const pill = document.getElementById('connPill');
-    pill.className = 'pill' + (s.serverConnected ? '' : ' off');
-    document.getElementById('connText').textContent = s.serverConnected ? 'Cloud Connected' : 'Reconnecting...';
-
-    const sel = document.getElementById('printerSelect');
-    const prevVal = sel.value;
-    sel.innerHTML = '';
-    (s.printers || []).forEach(p => {
-      const opt = document.createElement('option');
-      opt.value = p.name;
-      opt.disabled = !!p.isVirtual;
-      opt.textContent = p.name + (p.isVirtual ? ' [VIRTUAL - BLOCKED]' : (p.isOnline ? ' [READY]' : ' [OFFLINE]'));
-      if (p.name === s.activePrinter) opt.selected = true;
-      sel.appendChild(opt);
-    });
-    if (!s.activePrinter && s.printers?.length && prevVal) sel.value = prevVal;
-
-    document.getElementById('activeBadge').textContent = 'Active: ' + (s.activePrinter || 'NONE FOUND');
-    document.getElementById('duplexBadge').textContent = s.manualDuplexMode ? 'Both-Side: 2-Pass Manual Flip' : 'Both-Side: Auto Hardware';
-    document.getElementById('autoToggleBtn').textContent = 'Auto-Print: ' + (s.autoPrint ? 'ON' : 'PAUSED');
-
-    const fb = document.getElementById('flipBanner');
-    if (s.pendingFlip) {
-      fb.classList.add('show');
-      document.getElementById('flipMsg').textContent = 'Order ' + s.pendingFlip.orderNumber + ': ' + s.pendingFlip.message;
-    } else {
-      fb.classList.remove('show');
-    }
-
-    const jb = document.getElementById('jobsBody');
-    if (!s.jobs || s.jobs.length === 0) {
-      jb.innerHTML = '<tr><td colspan="6" style="color:#64748b;">Waiting for incoming paid print jobs...</td></tr>';
-    } else {
-      jb.innerHTML = s.jobs.map(j => {
-        const cls = j.status === 'PRINTED' ? 'ok' : j.status === 'FAILED' ? 'bad' : 'warn';
-        const btn = j.canReprint ? '<button class="btn" style="padding:4px 8px;font-size:11px;" onclick="reprint(\\\\''+esc(j.orderNumber)+'\\\\')">Reprint</button>' : '-';
-        return '<tr><td><strong>'+esc(j.orderNumber)+'</strong></td><td>'+esc(j.documentName)+'</td><td>'+esc(j.copies)+'x '+esc(j.colorMode)+' '+esc(j.printSide)+'</td><td>'+esc(j.printerName)+'</td><td><span class="badge '+cls+'">'+esc(j.status)+'</span>'+(j.error?' <small style="color:#dc2626">'+esc(j.error)+'</small>':'')+'</td><td>'+btn+'</td></tr>';
-      }).join('');
-    }
-
-    document.getElementById('logsBox').innerHTML = (s.logs || []).map(l => '<div class="log-'+esc(l.level)+'">['+esc(l.time)+'] '+esc(l.message)+'</div>').join('');
+    applyState(await api('/api/state'));
   } catch (e) {}
 }
 async function changePrinter(name) { await api('/api/printer', 'POST', { printerName: name }); loadState(); }
@@ -1450,7 +1561,11 @@ async function toggleAutoPrint() { if (!lastState) return; await api('/api/setti
 async function confirmFlip() { await api('/api/confirm-flip', 'POST'); loadState(); }
 async function reprint(orderNumber) { await api('/api/reprint', 'POST', { orderNumber }); loadState(); }
 loadState();
-setInterval(loadState, 1200);
+try {
+  const es = new EventSource('/api/events');
+  es.onmessage = (ev) => { try { applyState(JSON.parse(ev.data)); } catch(e){} };
+} catch(e){}
+setInterval(loadState, 5000);
 </script>
 </body>
 </html>\`;
@@ -1478,29 +1593,22 @@ function startUiServer() {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         return res.end(buildStationHtml());
       }
+      if (req.method === 'GET' && reqPath === '/api/events') {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+        });
+        res.write(\`data: \${JSON.stringify(getSnapshot())}\\n\\n\`);
+        sseClients.add(res);
+        req.on('close', () => sseClients.delete(res));
+        return;
+      }
+
       res.setHeader('Content-Type', 'application/json');
 
       if (req.method === 'GET' && reqPath === '/api/state') {
-        const manualDuplexMode = config.manualDuplex !== undefined ? Boolean(config.manualDuplex) : isManualDuplexPrinter(defaultPrinterName);
-        return res.end(
-          JSON.stringify({
-            version: AGENT_VERSION,
-            shopSlug: config.shopSlug,
-            agentName: config.agentName,
-            serverUrl: config.serverUrl,
-            autoPrint: Boolean(config.autoPrint),
-            printers: activePrinters,
-            activePrinter: defaultPrinterName,
-            manualDuplexMode,
-            serverConnected,
-            lastHeartbeatAt,
-            pendingFlip: pendingFlipState
-              ? { orderNumber: pendingFlipState.orderNumber, message: pendingFlipState.message, startedAt: pendingFlipState.startedAt }
-              : null,
-            jobs: jobHistory.map((j) => ({ ...j, canReprint: Boolean(j.localFilePath && fs.existsSync(j.localFilePath)) })),
-            logs: activityLogs,
-          })
-        );
+        return res.end(JSON.stringify(getSnapshot()));
       }
 
       if (req.method === 'POST' && reqPath === '/api/printer') {
@@ -1620,17 +1728,20 @@ async function start() {
   console.log('==================================================================\\n');
   addLog('success', \`Station v\${AGENT_VERSION} started. Active printer: \${defaultPrinterName || 'NONE'}\`);
 
+  cleanupOldTempFiles();
+  setInterval(cleanupOldTempFiles, 60 * 60 * 1000);
+
   openDesktopAppWindow(appUrl);
   await sendHeartbeat();
   setInterval(sendHeartbeat, config.heartbeatIntervalMs);
-  setInterval(pollPrintJobs, config.pollIntervalMs);
+  scheduleNextPoll(150);
 }
 
 start();
 `;
 
   const readmeTxt = `=======================================================
-       PRINTX PRINTER STATION v2.0 - DESKTOP AGENT
+       PRINTX PRINTER STATION v2.1 - DESKTOP AGENT
 =======================================================
 
 SHOP NAME : ${shop.name}
@@ -1640,8 +1751,7 @@ QUICK SETUP:
 ----------------------------------------------
 1. Right-click this ZIP file and click "Extract All..." to extract files to a folder.
 2. Double-click "start-agent.bat".
-3. PrintX Printer Station Desktop App will open automatically and auto-select your physical hardware printer (skipping Microsoft Print to PDF / OneNote).
-4. For PDF jobs: place SumatraPDF.exe in the same folder or use the repo PRINTX/agent folder directly.
+3. PrintX Printer Station v2.1 Desktop App will open with live SSE updates and auto-select your physical hardware printer (skipping Microsoft Print to PDF / OneNote).
 =======================================================`;
 
   zip.file('start-agent.bat', startBat);

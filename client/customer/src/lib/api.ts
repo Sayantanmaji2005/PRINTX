@@ -93,6 +93,8 @@ export async function createOrder(data: {
   copies: number;
   pageRange?: string;
   notes?: string;
+  pagesPerSheet?: number;
+  handlingMode?: string;
   clientTotal?: number;
 }) {
   const res = await fetch(`${API_BASE_URL}/orders`, {

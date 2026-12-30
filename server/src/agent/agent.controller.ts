@@ -5,8 +5,10 @@ import {
   Body,
   Query,
   Param,
+  Res,
   BadRequestException,
 } from '@nestjs/common';
+import { Response } from 'express';
 import { AgentService, AgentHeartbeatDto } from './agent.service';
 import { Public } from '../common/decorators/public.decorator';
 
@@ -38,6 +40,19 @@ export class AgentController {
       message: 'Pending jobs retrieved',
       data: jobs,
     };
+  }
+
+  @Public()
+  @Get('jobs/:orderNumber/prepared')
+  async getPreparedJobFile(
+    @Param('orderNumber') orderNumber: string,
+    @Res() res: Response,
+  ) {
+    const file = await this.agentService.getPreparedOrderFile(orderNumber);
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('Content-Disposition', `inline; filename="${file.fileName}"`);
+    res.setHeader('Content-Length', String(file.buffer.length));
+    res.send(file.buffer);
   }
 
   @Public()

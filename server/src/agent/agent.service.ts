@@ -1,5 +1,7 @@
 import { Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
+import { StorageService } from '../storage/storage.service';
+import { PrintImpositionService } from './print-imposition.service';
 import { AgentStatus, PrinterStatus, PrintJobStatus, OrderStatus } from '@prisma/client';
 
 export interface AgentHeartbeatDto {
@@ -19,7 +21,11 @@ export interface AgentHeartbeatDto {
 
 @Injectable()
 export class AgentService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private storageService: StorageService,
+    private imposition: PrintImpositionService,
+  ) {}
 
   async handleHeartbeat(dto: AgentHeartbeatDto) {
     const shop = await this.prisma.shop.findUnique({
@@ -126,33 +132,116 @@ export class AgentService {
       orderBy: { createdAt: 'asc' },
     });
 
-    return pendingOrders.map((ord) => ({
-      orderId: ord.id,
-      orderNumber: ord.orderNumber,
-      jobId: ord.printJobs[0]?.jobId || `PJ-${ord.orderNumber}-1`,
-      documentId: ord.documentId,
-      documentName: ord.document.originalName,
-      fileKey: ord.document.fileKey,
-      downloadUrl: `/api/documents/file/${ord.document.fileKey}`,
-      config: {
-        paperSize: ord.configuration?.paperSize || 'A4',
-        colorMode: ord.configuration?.colorMode || 'BW',
-        printSide: ord.configuration?.printSide || 'SINGLE',
-        copies: ord.configuration?.copies || 1,
-        pageRange: ord.configuration?.pageRange || 'all',
-        totalPages: ord.configuration?.totalPages || ord.document.pageCount,
-        orientation:
-          !ord.configuration?.orientation ||
-          ord.configuration.orientation === 'AUTO'
-            ? ord.document.mimeType === 'application/pdf'
-              ? ord.document.detectedOrientation || 'PORTRAIT'
-              : 'AUTO'
-            : ord.configuration.orientation,
-        detectedOrientation: ord.document.detectedOrientation || 'PORTRAIT',
-        notes: ord.configuration?.customNotes || '',
+    return pendingOrders.map((ord) => {
+      const layout = this.imposition.parseLayoutConfig({
+        notes: ord.configuration?.customNotes,
+        paperSize: ord.configuration?.paperSize,
+        orientation: ord.configuration?.orientation,
+        detectedOrientation: ord.document.detectedOrientation,
+      });
+
+      const preparedNeeded = this.imposition.needsPreparedPdf(
+        ord.document.mimeType,
+        layout,
+        ord.configuration?.pageRange,
+      );
+
+      const rawPageCount = ord.configuration?.totalPages || ord.document.pageCount || 1;
+      const effectiveTotalPages = preparedNeeded
+        ? this.imposition.computeImposedSideCount(rawPageCount, layout)
+        : rawPageCount;
+
+      const resolvedFileKey = preparedNeeded
+        ? `${ord.orderNumber}_prepared.pdf`
+        : ord.document.fileKey;
+
+      const resolvedDownloadUrl = preparedNeeded
+        ? `/api/agent/jobs/${encodeURIComponent(ord.orderNumber)}/prepared`
+        : `/api/documents/file/${ord.document.fileKey}`;
+
+      return {
+        orderId: ord.id,
+        orderNumber: ord.orderNumber,
+        jobId: ord.printJobs[0]?.jobId || `PJ-${ord.orderNumber}-1`,
+        documentId: ord.documentId,
+        documentName: ord.document.originalName,
+        fileKey: resolvedFileKey,
+        downloadUrl: resolvedDownloadUrl,
+        config: {
+          paperSize: layout.paperSize,
+          colorMode: ord.configuration?.colorMode || 'BW',
+          printSide: ord.configuration?.printSide || 'SINGLE',
+          copies: ord.configuration?.copies || 1,
+          pageRange: preparedNeeded ? 'all' : ord.configuration?.pageRange || 'all',
+          totalPages: effectiveTotalPages,
+          handlingMode: layout.handlingMode,
+          pagesPerSheet: layout.pagesPerSheet,
+          pageOrder: layout.pageOrder,
+          pageBorder: layout.pageBorder,
+          fillGrid: layout.fillGrid,
+          isPreparedPdf: preparedNeeded,
+          orientation:
+            layout.handlingMode === 'BOOKLET'
+              ? 'LANDSCAPE'
+              : !ord.configuration?.orientation || ord.configuration.orientation === 'AUTO'
+              ? ord.document.mimeType === 'application/pdf' || preparedNeeded
+                ? layout.orientation
+                : 'AUTO'
+              : ord.configuration.orientation,
+          detectedOrientation: ord.document.detectedOrientation || 'PORTRAIT',
+          notes: ord.configuration?.customNotes || '',
+        },
+        createdAt: ord.createdAt,
+      };
+    });
+  }
+
+  async getPreparedOrderFile(orderNumber: string): Promise<{
+    buffer: Buffer;
+    mimeType: string;
+    fileName: string;
+  }> {
+    const order = await this.prisma.order.findUnique({
+      where: { orderNumber },
+      include: {
+        document: true,
+        configuration: true,
       },
-      createdAt: ord.createdAt,
-    }));
+    });
+
+    if (!order || !order.document) {
+      throw new NotFoundException(`Order ${orderNumber} or document not found`);
+    }
+
+    const sourceBuffer = await this.storageService.getFileBuffer(order.document.fileKey);
+    const layout = this.imposition.parseLayoutConfig({
+      notes: order.configuration?.customNotes,
+      paperSize: order.configuration?.paperSize,
+      orientation: order.configuration?.orientation,
+      detectedOrientation: order.document.detectedOrientation,
+    });
+
+    const prepared = await this.imposition.generatePreparedPdf({
+      cacheKey: `${order.orderNumber}:${order.updatedAt.getTime()}`,
+      sourceBuffer,
+      mimeType: order.document.mimeType,
+      pageRange: order.configuration?.pageRange,
+      layout,
+    });
+
+    if (prepared) {
+      return {
+        buffer: prepared.buffer,
+        mimeType: prepared.mimeType,
+        fileName: `${order.orderNumber}_prepared.pdf`,
+      };
+    }
+
+    return {
+      buffer: sourceBuffer,
+      mimeType: order.document.mimeType || 'application/octet-stream',
+      fileName: order.document.fileKey,
+    };
   }
 
   async updateJobStatus(dto: {

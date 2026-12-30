@@ -115,7 +115,10 @@ export default function DocumentUploadAndPrintFlowPage() {
   const [printSide, setPrintSide] = useState<'SINGLE' | 'DOUBLE'>('SINGLE');
   const [copies, setCopies] = useState(1);
   const [paperGsm, setPaperGsm] = useState('75');
-  const [pagesPerSheet, setPagesPerSheet] = useState<1 | 2 | 4 | 6 | 9>(1);
+  const [pagesPerSheet, setPagesPerSheet] = useState<1 | 2 | 4 | 6 | 9 | 16>(1);
+  const [nUpOrder, setNUpOrder] = useState<'H' | 'V'>('H');
+  const [nUpPageBorder, setNUpPageBorder] = useState(true);
+  const [nUpFillGrid, setNUpFillGrid] = useState(true);
   const [pageRangeMode, setPageRangeMode] = useState<'ALL' | 'CURRENT' | 'CUSTOM'>('ALL');
   const [pageSubset, setPageSubset] = useState<'ALL' | 'ODD' | 'EVEN'>('ALL');
   const [reversePages, setReversePages] = useState(false);
@@ -485,8 +488,19 @@ export default function DocumentUploadAndPrintFlowPage() {
       return { totalPages: 0, totalSheets: 0, pricePerSheet: 0, printingCost: 0, paperCost: 0, finishingCost: 0, discount: 0, discountPercent: 0, grandTotal: 0 };
     }
 
-    // Number of physical sheets needed based on N-Up and Duplex
-    const effectivePages = Math.ceil(selectedPagesCount / pagesPerSheet);
+    // Number of physical sheet-sides needed based on Sizing Mode, N-Up (2/4/6/9/16), Poster, Booklet & Duplex
+    let effectivePages = selectedPagesCount;
+    if (handlingMode === 'MULTIPLE' && pagesPerSheet > 1) {
+      effectivePages =
+        selectedPagesCount === 1 && nUpFillGrid
+          ? 1
+          : Math.max(1, Math.ceil(selectedPagesCount / pagesPerSheet));
+    } else if (handlingMode === 'BOOKLET') {
+      effectivePages = Math.ceil(Math.max(1, selectedPagesCount) / 4) * 2;
+    } else if (handlingMode === 'POSTER') {
+      effectivePages = selectedPagesCount * posterTileCount;
+    }
+
     const totalSheetsPerCopy = printSide === 'DOUBLE' ? Math.ceil(effectivePages / 2) : effectivePages;
     const totalSheets = totalSheetsPerCopy * copies;
 
@@ -540,6 +554,7 @@ export default function DocumentUploadAndPrintFlowPage() {
 
     return {
       selectedPagesCount,
+      effectivePages,
       totalSheets,
       pricePerSheet,
       printingCost: Math.round(printingCost * 100) / 100,
@@ -548,7 +563,7 @@ export default function DocumentUploadAndPrintFlowPage() {
       discountPercent: discountPercent * 100,
       grandTotal,
     };
-  }, [pagesList, pagesPerSheet, printSide, copies, colorMode, paperSize, paperGsm, shop]);
+  }, [pagesList, handlingMode, pagesPerSheet, nUpFillGrid, posterTileCount, printSide, copies, colorMode, paperSize, paperGsm, shop]);
 
   // Client-side image optimization for fast mobile uploads
   const optimizeImageForUpload = async (inputFile: File): Promise<File> => {
@@ -851,6 +866,11 @@ export default function DocumentUploadAndPrintFlowPage() {
     setCustomRangeString('');
     setScaling('FIT');
     setCustomScalePercent(100);
+    setHandlingMode('SIZE');
+    setPagesPerSheet(1);
+    setNUpOrder('H');
+    setNUpPageBorder(true);
+    setNUpFillGrid(true);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -875,8 +895,9 @@ export default function DocumentUploadAndPrintFlowPage() {
       setError(null);
 
       const safeColorMode = colorMode === 'GRAYSCALE' ? 'BW' : colorMode;
-      const safePaperSize = ['A4', 'A3', 'LETTER', 'LEGAL'].includes((paperSize || '').toUpperCase())
-        ? (paperSize || '').toUpperCase()
+      const rawUpperPaper = (paperSize || 'A4').toUpperCase();
+      const safePaperSize = ['A4', 'A3', 'LETTER', 'LEGAL'].includes(rawUpperPaper)
+        ? rawUpperPaper
         : 'A4';
       const safePrintSide = printSide === 'DOUBLE' ? 'DOUBLE' : 'SINGLE';
 
@@ -889,9 +910,15 @@ export default function DocumentUploadAndPrintFlowPage() {
           ? 'ShrinkFit'
           : 'Fit';
       const extraFlags = [
-        `Paper:${paperGsm}GSM`,
+        `Paper:${rawUpperPaper}`,
+        `GSM:${paperGsm}`,
+        `HMode:${handlingMode}`,
+        `NUp:${handlingMode === 'BOOKLET' ? 2 : handlingMode === 'MULTIPLE' ? pagesPerSheet : 1}`,
+        handlingMode === 'MULTIPLE' ? `NUpOrder:${nUpOrder}` : null,
+        handlingMode === 'MULTIPLE' || handlingMode === 'BOOKLET' ? `PageBorder:${nUpPageBorder ? 1 : 0}` : null,
+        handlingMode === 'MULTIPLE' && pagesList.length === 1 ? `FillGrid:${nUpFillGrid ? 1 : 0}` : null,
+        handlingMode === 'POSTER' ? `PosterTiles:${posterTileCount}` : null,
         scaleNote,
-        pagesPerSheet > 1 ? `NUp:${pagesPerSheet}` : null,
         reversePages ? 'Reverse' : null,
       ]
         .filter(Boolean)
@@ -907,6 +934,8 @@ export default function DocumentUploadAndPrintFlowPage() {
         orientation,
         copies,
         pageRange: canonicalPageRange,
+        pagesPerSheet: handlingMode === 'BOOKLET' ? 2 : handlingMode === 'MULTIPLE' ? pagesPerSheet : 1,
+        handlingMode,
         notes: customNotes.trim() ? `${customNotes.trim()} | ${extraFlags}` : extraFlags,
         clientTotal: priceCalculation.grandTotal,
       });
@@ -1653,18 +1682,66 @@ export default function DocumentUploadAndPrintFlowPage() {
                   )}
 
                   {handlingMode === 'MULTIPLE' && (
-                    <div className="p-3 rounded-2xl bg-slate-50 border-2 border-slate-900 space-y-2 text-xs">
-                      <label className="block text-[11px] font-black text-slate-900">Pages per sheet</label>
-                      <select
-                        value={pagesPerSheet}
-                        onChange={(e) => setPagesPerSheet(Number(e.target.value) as any)}
-                        className="w-full px-3 py-2 rounded-xl bg-white border-2 border-slate-900 text-xs font-bold text-slate-950"
-                      >
-                        <option value={2}>2 Pages per sheet</option>
-                        <option value={4}>4 Pages per sheet</option>
-                        <option value={6}>6 Pages per sheet</option>
-                        <option value={9}>9 Pages per sheet</option>
-                      </select>
+                    <div className="p-3 rounded-2xl bg-slate-50 border-2 border-slate-900 space-y-3 text-xs">
+                      <div>
+                        <label className="block text-[11px] font-black text-slate-900 mb-1.5">
+                          Pages per sheet (N-Up Layout)
+                        </label>
+                        <div className="grid grid-cols-5 gap-1.5">
+                          {([2, 4, 6, 9, 16] as const).map((cnt) => (
+                            <button
+                              key={cnt}
+                              type="button"
+                              onClick={() => setPagesPerSheet(cnt)}
+                              className={`py-2 rounded-xl border-2 border-slate-900 text-xs font-black transition-all cursor-pointer ${
+                                pagesPerSheet === cnt
+                                  ? 'bg-brand-600 text-white shadow-neo-sm'
+                                  : 'bg-white text-slate-950 hover:bg-slate-100'
+                              }`}
+                            >
+                              {cnt}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-black text-slate-700 mb-1 uppercase">Page Order</label>
+                          <select
+                            value={nUpOrder}
+                            onChange={(e) => setNUpOrder(e.target.value as 'H' | 'V')}
+                            className="w-full px-2.5 py-1.5 rounded-xl bg-white border-2 border-slate-900 text-[11px] font-bold text-slate-950"
+                          >
+                            <option value="H">Horizontal (L → R)</option>
+                            <option value="V">Vertical (T → B)</option>
+                          </select>
+                        </div>
+
+                        <div className="flex items-end pb-1">
+                          <label className="inline-flex items-center gap-2 text-[11px] font-black text-slate-900 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={nUpPageBorder}
+                              onChange={(e) => setNUpPageBorder(e.target.checked)}
+                              className="w-4 h-4 accent-brand-600 cursor-pointer"
+                            />
+                            <span>Page borders</span>
+                          </label>
+                        </div>
+                      </div>
+
+                      {selectedPageNumbers.length === 1 && (
+                        <label className="flex items-center gap-2 pt-2 border-t border-slate-200 text-[11px] font-bold text-slate-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={nUpFillGrid}
+                            onChange={(e) => setNUpFillGrid(e.target.checked)}
+                            className="w-4 h-4 accent-brand-600 cursor-pointer"
+                          />
+                          <span>Fill all {pagesPerSheet} slots with copies on 1 sheet (Photo/Card Grid)</span>
+                        </label>
+                      )}
                     </div>
                   )}
 
@@ -1727,10 +1804,10 @@ export default function DocumentUploadAndPrintFlowPage() {
                       </span>
                     )}
                   </label>
-                  {printSide === 'DOUBLE' && selectedPageNumbers.length === 1 && copies === 1 && (
+                  {printSide === 'DOUBLE' && (priceCalculation.effectivePages || 1) === 1 && copies === 1 && (
                     <div className="text-[11px] font-semibold text-amber-900 bg-amber-50 border-2 border-amber-400 px-3 py-2 rounded-xl space-y-2">
                       <div>
-                        Only <strong>1 page × 1 copy</strong> is selected — there is no Page 2 for the back side. Upload a <strong>2+ page PDF</strong> or use <strong>2 Copies</strong> to print Front &amp; Back on 1 sheet.
+                        Only <strong>1 sheet-side × 1 copy</strong> will be produced ({handlingMode === 'MULTIPLE' ? `${pagesPerSheet}-Up packed all pages onto 1 side` : 'only 1 page selected'}) — there is no Page 2 for the back side. Upload a <strong>2+ page PDF</strong> or use <strong>2 Copies</strong> to print Front &amp; Back.
                       </div>
                       <button
                         type="button"
@@ -1892,7 +1969,88 @@ export default function DocumentUploadAndPrintFlowPage() {
                     }}
                   >
                     <div className="flex-1 w-full h-full relative overflow-hidden flex items-center justify-center bg-white p-1.5">
-                      {isImage && previewUrl && !activePage?.isBlank ? (
+                      {handlingMode === 'MULTIPLE' && pagesPerSheet > 1 ? (
+                        (() => {
+                          const isLand = effectiveOrientation === 'LANDSCAPE';
+                          const gridDims =
+                            pagesPerSheet === 2
+                              ? isLand
+                                ? { cols: 2, rows: 1 }
+                                : { cols: 1, rows: 2 }
+                              : pagesPerSheet === 4
+                              ? { cols: 2, rows: 2 }
+                              : pagesPerSheet === 6
+                              ? isLand
+                                ? { cols: 3, rows: 2 }
+                                : { cols: 2, rows: 3 }
+                              : pagesPerSheet === 9
+                              ? { cols: 3, rows: 3 }
+                              : { cols: 4, rows: 4 };
+
+                          const ordered = reversePages ? [...selectedPageNumbers].reverse() : selectedPageNumbers;
+                          const slots =
+                            ordered.length === 1 && nUpFillGrid
+                              ? Array.from({ length: pagesPerSheet }, () => ordered[0])
+                              : Array.from({ length: pagesPerSheet }, (_, idx) => ordered[idx] || null);
+
+                          return (
+                            <div
+                              className="w-full h-full grid gap-1.5 p-1 bg-white"
+                              style={{
+                                gridTemplateColumns: `repeat(${gridDims.cols}, minmax(0, 1fr))`,
+                                gridTemplateRows: `repeat(${gridDims.rows}, minmax(0, 1fr))`,
+                              }}
+                            >
+                              {slots.map((pgNum, sIdx) => {
+                                const col = nUpOrder === 'V' ? Math.floor(sIdx / gridDims.rows) : sIdx % gridDims.cols;
+                                const row = nUpOrder === 'V' ? sIdx % gridDims.rows : Math.floor(sIdx / gridDims.cols);
+                                return (
+                                  <div
+                                    key={sIdx}
+                                    style={{ gridColumnStart: col + 1, gridRowStart: row + 1 }}
+                                    className={`flex flex-col items-center justify-center overflow-hidden rounded-[3px] p-1 ${
+                                      pgNum
+                                        ? nUpPageBorder
+                                          ? 'border border-slate-700 bg-slate-50'
+                                          : 'bg-slate-50/70'
+                                        : 'border border-dashed border-slate-200 bg-white'
+                                    }`}
+                                  >
+                                    {pgNum ? (
+                                      isImage && previewUrl ? (
+                                        <img
+                                          src={previewUrl}
+                                          alt={`Slot ${sIdx + 1}`}
+                                          className="w-full h-full object-contain"
+                                        />
+                                      ) : (
+                                        <div className="flex flex-col items-center justify-center text-center">
+                                          <FileText className="w-4 h-4 text-slate-800 mb-0.5" />
+                                          <span className="text-[9px] font-black text-slate-900 leading-none">Pg {pgNum}</span>
+                                        </div>
+                                      )
+                                    ) : (
+                                      <span className="text-[8px] font-bold text-slate-300">Empty</span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()
+                      ) : handlingMode === 'BOOKLET' ? (
+                        <div className="w-full h-full grid grid-cols-2 gap-2 p-2 bg-white relative">
+                          <div className="border border-dashed border-slate-500 rounded flex flex-col items-center justify-center bg-slate-50 p-2">
+                            <FileText className="w-6 h-6 text-slate-900 mb-1" />
+                            <span className="text-[10px] font-black text-slate-900">Back Cover / Left</span>
+                          </div>
+                          <div className="border border-dashed border-slate-500 rounded flex flex-col items-center justify-center bg-slate-50 p-2">
+                            <FileText className="w-6 h-6 text-slate-900 mb-1" />
+                            <span className="text-[10px] font-black text-slate-900">Pg 1 / Right</span>
+                          </div>
+                          <div className="absolute inset-y-1 left-1/2 w-[1px] border-l-2 border-dashed border-brand-600 pointer-events-none" />
+                        </div>
+                      ) : isImage && previewUrl && !activePage?.isBlank ? (
                         <img
                           src={previewUrl}
                           alt={`Page ${activePageIndex + 1}`}
@@ -1913,11 +2071,31 @@ export default function DocumentUploadAndPrintFlowPage() {
                           </span>
                         </div>
                       )}
+                      {handlingMode === 'POSTER' && (
+                        <div
+                          className="absolute inset-0 grid pointer-events-none"
+                          style={{
+                            gridTemplateColumns: `repeat(${posterTileCount === 4 || effectiveOrientation === 'LANDSCAPE' ? 2 : 1}, 1fr)`,
+                            gridTemplateRows: `repeat(${posterTileCount === 4 || effectiveOrientation === 'PORTRAIT' ? 2 : 1}, 1fr)`,
+                          }}
+                        >
+                          {Array.from({ length: posterTileCount }).map((_, idx) => (
+                            <div key={idx} className="border-2 border-dashed border-brand-600/80 flex items-end justify-end p-1">
+                              <span className="bg-brand-600 text-white text-[8px] font-black px-1 rounded">Tile {idx + 1}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div className="px-2.5 py-1 bg-slate-100 border-t border-slate-900 flex items-center justify-between text-[9px] text-slate-700 font-mono shrink-0">
-                      <span>{paperSize} • {effectiveOrientation === 'LANDSCAPE' ? 'Landscape' : 'Portrait'}</span>
-                      <span className="font-black text-slate-950">{colorMode === 'COLOR' ? 'Color' : 'B&W'}</span>
+                      <span>
+                        {paperSize} • {handlingMode === 'BOOKLET' ? 'Booklet' : effectiveOrientation === 'LANDSCAPE' ? 'Landscape' : 'Portrait'}
+                        {handlingMode === 'MULTIPLE' ? ` • ${pagesPerSheet}-Up` : handlingMode === 'POSTER' ? ` • ${posterTileCount}x Poster` : ''}
+                      </span>
+                      <span className="font-black text-slate-950">
+                        {colorMode === 'COLOR' ? 'Color' : 'B&W'} • {printSide === 'DOUBLE' ? 'Both Sides' : '1-Side'}
+                      </span>
                     </div>
                   </div>
                 </div>
