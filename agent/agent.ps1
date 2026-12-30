@@ -19,10 +19,23 @@ if (-not (Test-Path $sumatraExe)) {
     foreach ($cand in @(
         (Join-Path $env:ProgramFiles "SumatraPDF\SumatraPDF.exe"),
         (Join-Path ${env:ProgramFiles(x86)} "SumatraPDF\SumatraPDF.exe"),
-        (Join-Path $env:LOCALAPPDATA "SumatraPDF\SumatraPDF.exe")
+        (Join-Path $env:LOCALAPPDATA "SumatraPDF\SumatraPDF.exe"),
+        (Join-Path $env:USERPROFILE "OneDrive\Desktop\PRINTX\agent\SumatraPDF.exe"),
+        (Join-Path $env:USERPROFILE "Desktop\PRINTX\agent\SumatraPDF.exe")
     )) {
         if ($cand -and (Test-Path $cand)) { $sumatraExe = $cand; break }
     }
+}
+if (-not (Test-Path $sumatraExe)) {
+    try {
+        Write-Host "[SETUP] Downloading PDF engine (SumatraPDF.exe)..." -ForegroundColor Cyan
+        $tmpExe = $sumatraExe + ".tmp"
+        Invoke-WebRequest -Uri ($serverUrl + "/api/agent/tools/sumatrapdf") -OutFile $tmpExe -TimeoutSec 45
+        if ((Test-Path $tmpExe) -and ((Get-Item $tmpExe).Length -gt 1000000)) {
+            Move-Item $tmpExe $sumatraExe -Force
+            Write-Host "[SETUP] SumatraPDF.exe installed!" -ForegroundColor Green
+        }
+    } catch {}
 }
 
 if (-not (Test-Path $tempDir)) {
@@ -420,6 +433,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
             $effectivePdfOrient = if ($rawOrient -eq "AUTO") { $detectedOrient } else { $rawOrient }
             $colorSetting = if ($mode -eq "COLOR") { "color" } else { "monochrome" }
             $orientArg = if ($effectivePdfOrient -eq "LANDSCAPE") { ",landscape" } elseif ($effectivePdfOrient -eq "PORTRAIT") { ",portrait" } else { "" }
+            $copiesArg = if ($copies -gt 1) { "," + $copies + "x" } else { "" }
 
             if ($side -eq "DOUBLE" -and $isManualDuplex) {
                 $totalPages = Get-PdfPageCountSafe $cleanPath $printConfig
@@ -432,23 +446,23 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
                     $frontRange = Compress-PageNumbers $frontPages
                     $backRange = Compress-PageNumbers $backPages
                     Write-Host ("[DUPLEX] Manual-duplex printer ($printerName) Pass 1: Side 1 pages [$frontRange]") -ForegroundColor Yellow
-                    $frontSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + "," + $frontRange
+                    $frontSettings = $colorSetting + ",simplex," + $scaleMode + $orientArg + $copiesArg + "," + $frontRange
                     Start-Process -FilePath $sumatraExe -ArgumentList "-print-to `"$printerName`" -print-settings `"$frontSettings`" -silent `"$cleanPath`"" -Wait -WindowStyle Hidden
                     if ($backRange) {
                         Request-ManualFlip ("Side 1 printed (Pages: $frontRange). Flip printed stack & put back in tray for Side 2 (Pages: $backRange).")
                         Write-Host ("[DUPLEX] Manual-duplex Pass 2: Side 2 pages [$backRange]") -ForegroundColor Yellow
-                        $backSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + "," + $backRange
+                        $backSettings = $colorSetting + ",simplex," + $scaleMode + $orientArg + $copiesArg + "," + $backRange
                         Start-Process -FilePath $sumatraExe -ArgumentList "-print-to `"$printerName`" -print-settings `"$backSettings`" -silent `"$cleanPath`"" -Wait -WindowStyle Hidden
                     }
                     Write-Host "   [SUCCESS] PDF both-side manual duplex print completed." -ForegroundColor Green
                     return
                 } elseif ($totalPages -eq 0 -and (-not $hasSpecificPages)) {
                     Write-Host ("[DUPLEX] Manual-duplex printer ($printerName) Pass 1: Odd pages") -ForegroundColor Yellow
-                    $frontSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + ",odd"
+                    $frontSettings = $colorSetting + ",simplex," + $scaleMode + $orientArg + $copiesArg + ",odd"
                     Start-Process -FilePath $sumatraExe -ArgumentList "-print-to `"$printerName`" -print-settings `"$frontSettings`" -silent `"$cleanPath`"" -Wait -WindowStyle Hidden
                     Request-ManualFlip "Odd pages printed. Flip printed stack & reload tray for Even pages."
                     Write-Host ("[DUPLEX] Manual-duplex Pass 2: Even pages") -ForegroundColor Yellow
-                    $backSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + ",even"
+                    $backSettings = $colorSetting + ",simplex," + $scaleMode + $orientArg + $copiesArg + ",even"
                     Start-Process -FilePath $sumatraExe -ArgumentList "-print-to `"$printerName`" -print-settings `"$backSettings`" -silent `"$cleanPath`"" -Wait -WindowStyle Hidden
                     Write-Host "   [SUCCESS] PDF both-side manual duplex print completed." -ForegroundColor Green
                     return
@@ -460,7 +474,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
             } else {
                 "simplex"
             }
-            $settings = "copies=" + $copies + "," + $colorSetting + "," + $duplexSetting + "," + $scaleMode + $orientArg
+            $settings = $colorSetting + "," + $duplexSetting + "," + $scaleMode + $orientArg + $copiesArg
             if ($hasSpecificPages) { $settings += "," + $rawPageRange.ToLower() }
 
             Start-Process -FilePath $sumatraExe -ArgumentList "-print-to `"$printerName`" -print-settings `"$settings`" -silent `"$cleanPath`"" -Wait -WindowStyle Hidden

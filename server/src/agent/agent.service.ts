@@ -1,4 +1,6 @@
 import { Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import * as fs from 'fs';
+import * as path from 'path';
 import { PrismaService } from '../database/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import { PrintImpositionService } from './print-imposition.service';
@@ -196,7 +198,7 @@ export class AgentService {
     });
   }
 
-  async getPreparedOrderFile(orderNumber: string): Promise<{
+  async getPreparedOrderFile(orderNumber: string, duplexPass?: 'front' | 'back'): Promise<{
     buffer: Buffer;
     mimeType: string;
     fileName: string;
@@ -227,13 +229,14 @@ export class AgentService {
       mimeType: order.document.mimeType,
       pageRange: order.configuration?.pageRange,
       layout,
+      duplexPass,
     });
 
     if (prepared) {
       return {
         buffer: prepared.buffer,
         mimeType: prepared.mimeType,
-        fileName: `${order.orderNumber}_prepared.pdf`,
+        fileName: `${order.orderNumber}_${duplexPass || 'prepared'}.pdf`,
       };
     }
 
@@ -242,6 +245,20 @@ export class AgentService {
       mimeType: order.document.mimeType || 'application/octet-stream',
       fileName: order.document.fileKey,
     };
+  }
+
+  getSumatraPdfPath(): string {
+    const candidates = [
+      path.resolve(process.cwd(), 'agent', 'SumatraPDF.exe'),
+      path.resolve(process.cwd(), '..', 'agent', 'SumatraPDF.exe'),
+      path.resolve(__dirname, '..', '..', '..', 'agent', 'SumatraPDF.exe'),
+      path.resolve(__dirname, '..', '..', '..', '..', 'agent', 'SumatraPDF.exe'),
+    ];
+    const found = candidates.find((p) => fs.existsSync(p));
+    if (!found) {
+      throw new NotFoundException('SumatraPDF.exe binary not found on server');
+    }
+    return found;
   }
 
   async updateJobStatus(dto: {

@@ -1,3 +1,4 @@
+import * as fs from 'fs';
 import {
   Controller,
   Post,
@@ -46,13 +47,26 @@ export class AgentController {
   @Get('jobs/:orderNumber/prepared')
   async getPreparedJobFile(
     @Param('orderNumber') orderNumber: string,
+    @Query('pass') pass: string,
     @Res() res: Response,
   ) {
-    const file = await this.agentService.getPreparedOrderFile(orderNumber);
+    const duplexPass = pass === 'front' || pass === 'back' ? pass : undefined;
+    const file = await this.agentService.getPreparedOrderFile(orderNumber, duplexPass);
     res.setHeader('Content-Type', file.mimeType);
     res.setHeader('Content-Disposition', `inline; filename="${file.fileName}"`);
     res.setHeader('Content-Length', String(file.buffer.length));
     res.send(file.buffer);
+  }
+
+  @Public()
+  @Get('tools/sumatrapdf')
+  async downloadSumatraPdf(@Res() res: Response) {
+    const exePath = this.agentService.getSumatraPdfPath();
+    const stat = fs.statSync(exePath);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', 'attachment; filename="SumatraPDF.exe"');
+    res.setHeader('Content-Length', String(stat.size));
+    fs.createReadStream(exePath).pipe(res);
   }
 
   @Public()

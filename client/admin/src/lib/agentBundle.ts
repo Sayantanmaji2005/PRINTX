@@ -75,10 +75,23 @@ if (-not (Test-Path $sumatraExe)) {
     foreach ($cand in @(
         (Join-Path $env:ProgramFiles "SumatraPDF\\SumatraPDF.exe"),
         (Join-Path \${env:ProgramFiles(x86)} "SumatraPDF\\SumatraPDF.exe"),
-        (Join-Path $env:LOCALAPPDATA "SumatraPDF\\SumatraPDF.exe")
+        (Join-Path $env:LOCALAPPDATA "SumatraPDF\\SumatraPDF.exe"),
+        (Join-Path $env:USERPROFILE "OneDrive\\Desktop\\PRINTX\\agent\\SumatraPDF.exe"),
+        (Join-Path $env:USERPROFILE "Desktop\\PRINTX\\agent\\SumatraPDF.exe")
     )) {
         if ($cand -and (Test-Path $cand)) { $sumatraExe = $cand; break }
     }
+}
+if (-not (Test-Path $sumatraExe)) {
+    try {
+        Write-Host "[SETUP] Downloading PDF engine (SumatraPDF.exe)..." -ForegroundColor Cyan
+        $tmpExe = $sumatraExe + ".tmp"
+        Invoke-WebRequest -Uri ($serverUrl + "/api/agent/tools/sumatrapdf") -OutFile $tmpExe -TimeoutSec 45
+        if ((Test-Path $tmpExe) -and ((Get-Item $tmpExe).Length -gt 1000000)) {
+            Move-Item $tmpExe $sumatraExe -Force
+            Write-Host "[SETUP] SumatraPDF.exe installed!" -ForegroundColor Green
+        }
+    } catch {}
 }
 
 if (-not (Test-Path $tempDir)) {
@@ -476,6 +489,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
             $effectivePdfOrient = if ($rawOrient -eq "AUTO") { $detectedOrient } else { $rawOrient }
             $colorSetting = if ($mode -eq "COLOR") { "color" } else { "monochrome" }
             $orientArg = if ($effectivePdfOrient -eq "LANDSCAPE") { ",landscape" } elseif ($effectivePdfOrient -eq "PORTRAIT") { ",portrait" } else { "" }
+            $copiesArg = if ($copies -gt 1) { "," + $copies + "x" } else { "" }
 
             if ($side -eq "DOUBLE" -and $isManualDuplex) {
                 $totalPages = Get-PdfPageCountSafe $cleanPath $printConfig
@@ -488,23 +502,23 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
                     $frontRange = Compress-PageNumbers $frontPages
                     $backRange = Compress-PageNumbers $backPages
                     Write-Host ("[DUPLEX] Manual-duplex printer ($printerName) Pass 1: Side 1 pages [$frontRange]") -ForegroundColor Yellow
-                    $frontSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + "," + $frontRange
+                    $frontSettings = $colorSetting + ",simplex," + $scaleMode + $orientArg + $copiesArg + "," + $frontRange
                     Start-Process -FilePath $sumatraExe -ArgumentList "-print-to \`"$printerName\`" -print-settings \`"$frontSettings\`" -silent \`"$cleanPath\`"" -Wait -WindowStyle Hidden
                     if ($backRange) {
                         Request-ManualFlip ("Side 1 printed (Pages: $frontRange). Flip printed stack & put back in tray for Side 2 (Pages: $backRange).")
                         Write-Host ("[DUPLEX] Manual-duplex Pass 2: Side 2 pages [$backRange]") -ForegroundColor Yellow
-                        $backSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + "," + $backRange
+                        $backSettings = $colorSetting + ",simplex," + $scaleMode + $orientArg + $copiesArg + "," + $backRange
                         Start-Process -FilePath $sumatraExe -ArgumentList "-print-to \`"$printerName\`" -print-settings \`"$backSettings\`" -silent \`"$cleanPath\`"" -Wait -WindowStyle Hidden
                     }
                     Write-Host "   [SUCCESS] PDF both-side manual duplex print completed." -ForegroundColor Green
                     return
                 } elseif ($totalPages -eq 0 -and (-not $hasSpecificPages)) {
                     Write-Host ("[DUPLEX] Manual-duplex printer ($printerName) Pass 1: Odd pages") -ForegroundColor Yellow
-                    $frontSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + ",odd"
+                    $frontSettings = $colorSetting + ",simplex," + $scaleMode + $orientArg + $copiesArg + ",odd"
                     Start-Process -FilePath $sumatraExe -ArgumentList "-print-to \`"$printerName\`" -print-settings \`"$frontSettings\`" -silent \`"$cleanPath\`"" -Wait -WindowStyle Hidden
                     Request-ManualFlip "Odd pages printed. Flip printed stack & reload tray for Even pages."
                     Write-Host ("[DUPLEX] Manual-duplex Pass 2: Even pages") -ForegroundColor Yellow
-                    $backSettings = "copies=" + $copies + "," + $colorSetting + ",simplex," + $scaleMode + $orientArg + ",even"
+                    $backSettings = $colorSetting + ",simplex," + $scaleMode + $orientArg + $copiesArg + ",even"
                     Start-Process -FilePath $sumatraExe -ArgumentList "-print-to \`"$printerName\`" -print-settings \`"$backSettings\`" -silent \`"$cleanPath\`"" -Wait -WindowStyle Hidden
                     Write-Host "   [SUCCESS] PDF both-side manual duplex print completed." -ForegroundColor Green
                     return
@@ -516,7 +530,7 @@ function Invoke-SilentPrint([string]$filePath, [string]$printerName, $printConfi
             } else {
                 "simplex"
             }
-            $settings = "copies=" + $copies + "," + $colorSetting + "," + $duplexSetting + "," + $scaleMode + $orientArg
+            $settings = $colorSetting + "," + $duplexSetting + "," + $scaleMode + $orientArg + $copiesArg
             if ($hasSpecificPages) { $settings += "," + $rawPageRange.ToLower() }
 
             Start-Process -FilePath $sumatraExe -ArgumentList "-print-to \`"$printerName\`" -print-settings \`"$settings\`" -silent \`"$cleanPath\`"" -Wait -WindowStyle Hidden
@@ -932,13 +946,40 @@ function cleanupOldTempFiles() {
 }
 
 function resolveSumatraPath() {
+  const userProfile = process.env.USERPROFILE || '';
   const candidates = [
     path.join(__dirname, 'SumatraPDF.exe'),
     path.join(process.env.ProgramFiles || 'C:\\\\Program Files', 'SumatraPDF', 'SumatraPDF.exe'),
     path.join(process.env['ProgramFiles(x86)'] || 'C:\\\\Program Files (x86)', 'SumatraPDF', 'SumatraPDF.exe'),
     path.join(process.env.LOCALAPPDATA || '', 'SumatraPDF', 'SumatraPDF.exe'),
+    userProfile ? path.join(userProfile, 'OneDrive', 'Desktop', 'PRINTX', 'agent', 'SumatraPDF.exe') : '',
+    userProfile ? path.join(userProfile, 'Desktop', 'PRINTX', 'agent', 'SumatraPDF.exe') : '',
   ];
   return candidates.find((p) => p && fs.existsSync(p)) || '';
+}
+
+async function ensureSumatraPdf() {
+  if (process.platform !== 'win32') return '';
+  const existing = resolveSumatraPath();
+  if (existing) return existing;
+
+  const dest = path.join(__dirname, 'SumatraPDF.exe');
+  const tmpDest = dest + '.tmp';
+  try {
+    addLog('info', 'Downloading PDF print engine (SumatraPDF.exe) from PrintX server...');
+    await downloadFile('/api/agent/tools/sumatrapdf', tmpDest);
+    if (fs.existsSync(tmpDest) && fs.statSync(tmpDest).size > 1000000) {
+      fs.renameSync(tmpDest, dest);
+      addLog('success', 'PDF print engine (SumatraPDF.exe) installed cleanly!');
+      return dest;
+    }
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpDest)) fs.unlinkSync(tmpDest);
+    } catch {}
+    addLog('warn', 'Could not auto-fetch SumatraPDF.exe: ' + err.message);
+  }
+  return '';
 }
 
 function expandPageRange(rawRange, totalPages) {
@@ -1013,6 +1054,7 @@ function promptManualFlip(orderNumber, message) {
 
     let resolved = false;
     let rl = null;
+    let popupChild = null;
     const finish = () => {
       if (resolved) return;
       resolved = true;
@@ -1022,6 +1064,12 @@ function promptManualFlip(orderNumber, message) {
           rl.close();
         } catch (e) {}
       }
+      if (popupChild && !popupChild.killed) {
+        try {
+          popupChild.kill();
+        } catch (e) {}
+      }
+      broadcastState();
       resolve();
     };
 
@@ -1031,14 +1079,25 @@ function promptManualFlip(orderNumber, message) {
       startedAt: new Date().toISOString(),
       resolve: finish,
     };
+    broadcastState();
 
     addLog('warn', \`[BOTH-SIDE PAUSE] \${message} — Flip paper stack & click "Print Side 2" (or press ENTER)\`);
+
+    if (process.platform === 'win32') {
+      try {
+        const msgEsc = String(message).replace(/'/g, "''");
+        const psDlg = \`Add-Type -AssemblyName System.Windows.Forms; $r = [System.Windows.Forms.MessageBox]::Show('\${msgEsc}' + [Environment]::NewLine + [Environment]::NewLine + 'Flip the printed sheets, place back in paper tray, then click OK to print Side 2.', 'PrintX Both-Side Print - Flip Paper', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information, [System.Windows.Forms.MessageBoxDefaultButton]::Button1, [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly);\`;
+        const enc = Buffer.from(psDlg, 'utf16le').toString('base64');
+        popupChild = spawn('powershell', ['-NoProfile', '-EncodedCommand', enc], { windowsHide: true, stdio: 'ignore' });
+        popupChild.on('exit', finish);
+      } catch (e) {}
+    }
 
     if (process.stdin.isTTY) {
       console.log('\\n==============================================================');
       console.log('MANUAL BOTH-SIDE PRINT PAUSE: ' + message);
-      console.log('Flip the printed sheets, reload paper tray, then press [ENTER]');
-      console.log('(or click "Print Side 2 Now" inside the PrintX Desktop Window)');
+      console.log('Flip the printed sheets, reload paper tray, then click OK / Print Side 2');
+      console.log('or press [ENTER] here to print Back Side...');
       console.log('==============================================================');
       rl = readline.createInterface({ input: process.stdin, output: process.stdout });
       rl.question('>>> Press [ENTER] when ready for Side 2: ', finish);
@@ -1183,15 +1242,21 @@ if ($script:img) { $script:img.Dispose(); $script:img = $null; }
       return true;
     }
 
-    const sumatraPath = resolveSumatraPath();
+    let sumatraPath = resolveSumatraPath();
+    if (!sumatraPath) {
+      sumatraPath = await ensureSumatraPdf();
+    }
     if (sumatraPath) {
       const effectivePdfOrient = rawOrient === 'AUTO' ? detectedOrient : rawOrient;
-      const orientSetting = effectivePdfOrient === 'LANDSCAPE' ? ',landscape' : effectivePdfOrient === 'PORTRAIT' ? ',portrait' : '';
       const colorSetting = isColor ? 'color' : 'monochrome';
 
       const runSumatra = async (duplexFlag, rangeArg) => {
-        const pageRangeSetting = rangeArg ? \`,\${rangeArg}\` : '';
-        const settings = \`copies=\${copies},\${colorSetting},\${duplexFlag},\${scaleMode}\${orientSetting}\${pageRangeSetting}\`;
+        const parts = [colorSetting, duplexFlag, scaleMode];
+        if (effectivePdfOrient === 'LANDSCAPE') parts.push('landscape');
+        else if (effectivePdfOrient === 'PORTRAIT') parts.push('portrait');
+        if (copies > 1) parts.push(\`\${copies}x\`);
+        if (rangeArg) parts.push(rangeArg);
+        const settings = parts.join(',');
         const cmd = \`"\${sumatraPath}" -print-to "\${cleanPrinter}" -print-settings "\${settings}" -silent "\${absolutePath}"\`;
         addLog('info', \`SumatraPDF spool: [\${settings}]\`);
         const err = await execAsync(cmd);
@@ -1226,6 +1291,20 @@ if ($script:img) { $script:img.Dispose(); $script:img = $null; }
       const duplexSetting = isDuplex ? (effectivePdfOrient === 'LANDSCAPE' ? 'duplexshort' : 'duplexlong') : 'simplex';
       await runSumatra(duplexSetting, hasSpecificPages ? rawPageRange.toLowerCase() : '');
       addLog('success', \`PDF spooled cleanly to "\${cleanPrinter}".\`);
+      return true;
+    }
+
+    if (isDuplex && manualDuplex && orderNumber) {
+      const frontPath = path.join(TEMP_DIR, \`\${orderNumber}_front.pdf\`);
+      const backPath = path.join(TEMP_DIR, \`\${orderNumber}_back.pdf\`);
+      await downloadFile(\`/api/agent/jobs/\${encodeURIComponent(orderNumber)}/prepared?pass=front\`, frontPath);
+      const safeFront = frontPath.replace(/'/g, "''");
+      await execAsync(\`powershell -NoProfile -Command "Start-Process -FilePath '\${safeFront}' -Verb PrintTo -ArgumentList '\${safePrinter}' -PassThru | ForEach-Object { Start-Sleep -Seconds 4; if (!$_.HasExited) { $_.Kill() } }"\`);
+      await promptManualFlip(orderNumber, 'Side 1 printed via Windows PrintTo. Flip stack & print Side 2.');
+      await downloadFile(\`/api/agent/jobs/\${encodeURIComponent(orderNumber)}/prepared?pass=back\`, backPath);
+      const safeBack = backPath.replace(/'/g, "''");
+      await execAsync(\`powershell -NoProfile -Command "Start-Process -FilePath '\${safeBack}' -Verb PrintTo -ArgumentList '\${safePrinter}' -PassThru | ForEach-Object { Start-Sleep -Seconds 4; if (!$_.HasExited) { $_.Kill() } }"\`);
+      addLog('success', \`2-pass manual duplex PDF sent via Windows PrintTo to "\${cleanPrinter}".\`);
       return true;
     }
 
@@ -1713,6 +1792,7 @@ async function start() {
   console.log('==================================================================');
 
   await detectPrinters();
+  await ensureSumatraPdf();
   console.log(\`Shop Slug       : \${config.shopSlug}\`);
   console.log(\`Server          : \${config.serverUrl}\`);
   console.log(\`Detected Printers (\${activePrinters.length}):\`);
@@ -1751,7 +1831,7 @@ QUICK SETUP:
 ----------------------------------------------
 1. Right-click this ZIP file and click "Extract All..." to extract files to a folder.
 2. Double-click "start-agent.bat".
-3. PrintX Printer Station v2.1 Desktop App will open with live SSE updates and auto-select your physical hardware printer (skipping Microsoft Print to PDF / OneNote).
+3. PrintX Printer Station v2.1 will automatically install SumatraPDF.exe (if needed), block virtual PDF printers, and select your physical Canon/HP/Epson printer.
 =======================================================`;
 
   zip.file('start-agent.bat', startBat);

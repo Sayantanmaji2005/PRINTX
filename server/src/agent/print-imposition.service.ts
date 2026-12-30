@@ -195,8 +195,10 @@ export class PrintImpositionService {
     mimeType: string;
     pageRange?: string | null;
     layout: ParsedLayoutConfig;
+    duplexPass?: 'front' | 'back';
   }): Promise<{ buffer: Buffer; pageCount: number; mimeType: string; ext: string } | null> {
-    const cached = this.cache.get(params.cacheKey);
+    const cacheKey = params.duplexPass ? `${params.cacheKey}:${params.duplexPass}` : params.cacheKey;
+    const cached = this.cache.get(cacheKey);
     if (cached && Date.now() - cached.ts < 10 * 60 * 1000) {
       return { buffer: cached.buffer, pageCount: cached.pageCount, mimeType: 'application/pdf', ext: '.pdf' };
     }
@@ -259,15 +261,31 @@ export class PrintImpositionService {
       }
     }
 
-    const bytes = await outDoc.save({ useObjectStreams: false });
+    let finalDoc = outDoc;
+    if (params.duplexPass && outDoc.getPageCount() >= 2) {
+      const splitDoc = await PDFDocument.create();
+      const totalOut = outDoc.getPageCount();
+      const pickIdx = [];
+      for (let idx = 0; idx < totalOut; idx++) {
+        if (params.duplexPass === 'front' && idx % 2 === 0) pickIdx.push(idx);
+        if (params.duplexPass === 'back' && idx % 2 === 1) pickIdx.push(idx);
+      }
+      if (pickIdx.length > 0) {
+        const copied = await splitDoc.copyPages(outDoc, pickIdx);
+        copied.forEach((p) => splitDoc.addPage(p));
+        finalDoc = splitDoc;
+      }
+    }
+
+    const bytes = await finalDoc.save({ useObjectStreams: false });
     const buffer = Buffer.from(bytes);
-    const pageCount = outDoc.getPageCount();
+    const pageCount = finalDoc.getPageCount();
 
     if (this.cache.size >= 15) {
       const oldestKey = this.cache.keys().next().value;
       if (oldestKey) this.cache.delete(oldestKey);
     }
-    this.cache.set(params.cacheKey, { buffer, pageCount, ts: Date.now() });
+    this.cache.set(cacheKey, { buffer, pageCount, ts: Date.now() });
 
     this.logger.log(
       `Prepared PDF [${params.cacheKey}]: mode=${layout.handlingMode} nUp=${layout.pagesPerSheet} pages=${pageCount} bytes=${buffer.length}`,
